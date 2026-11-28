@@ -143,6 +143,7 @@ timeframe 是普通字符串（如 `"1m"` / `"1h"` / `"1d"`），不设枚举（
 | `INSUFFICIENT_FUNDS` | 保证金/余额不足 | 否 |
 | `EXCHANGE_RATE_LIMITED` | 触发限频 | 是（`is_transient = True`） |
 | `EXCHANGE_UNAVAILABLE` | 网络/超时/交易所不可用 | 是（`is_transient = True`） |
+| `EXCHANGE_TIMESTAMP_INVALID` | 币安 -1021 时间戳超前服务器（订单未成立） | 否（删除预写行，停止追单） |
 | `EXCHANGE_ERROR` | 其它交易所错误 | 视情况 |
 | `ORDER_RESPONSE_INVALID` | 交易所响应缺少必需字段或无法解析 | 否 |
 | `SYMBOL_INFO_UNAVAILABLE` | 交易规则缺失（如缺少过滤器） | 否 |

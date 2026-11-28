@@ -14,7 +14,15 @@
 """
 
 from collections.abc import Callable
-from typing import Any, NotRequired, Protocol, TypedDict, runtime_checkable
+from typing import (
+    Any,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    cast,
+    runtime_checkable,
+)
 
 import ccxt  # pyright: ignore[reportMissingTypeStubs]
 from ccxt.base.types import ConstructorArgs  # pyright: ignore[reportMissingTypeStubs]
@@ -328,6 +336,10 @@ def _translate_error(error: Exception, action: str) -> SmartTraderError:
         return SmartTraderError(ErrorCode.ORDER_NOT_FOUND, message)
     if isinstance(error, (ccxt.RateLimitExceeded, ccxt.DDoSProtection)):
         return SmartTraderError(ErrorCode.EXCHANGE_RATE_LIMITED, message)
+    if isinstance(error, ccxt.InvalidNonce):
+        # 币安 -1021: 请求时间戳超前服务器。订单明确未成立, 且重试同样的
+        # 时间戳不会成功 —— 必须归类为确定性错误, 由调用方停止重试。
+        return SmartTraderError(ErrorCode.EXCHANGE_TIMESTAMP_INVALID, message)
     if isinstance(error, (ccxt.NetworkError, ccxt.ExchangeNotAvailable)):
         return SmartTraderError(ErrorCode.EXCHANGE_UNAVAILABLE, message)
     if isinstance(error, ccxt.InvalidOrder):
@@ -338,6 +350,49 @@ def _translate_error(error: Exception, action: str) -> SmartTraderError:
 
 
 RawCcxtFactory = Callable[[ConstructorArgs], Any]
+
+_CLOCK_SYNC_SAMPLES = 3
+_CLOCK_SAFETY_MARGIN_MS = 100
+
+_T = TypeVar("_T")
+
+
+class _ClockSyncClient(Protocol):
+    """raw ccxt 的时钟接口（不属于交易接缝, 单独声明避免污染 CcxtExchange）"""
+
+    options: dict[str, Any]
+
+    def milliseconds(self) -> int: ...
+    def fetch_time(self, params: dict[str, Any] | None = None) -> int: ...
+
+
+def _sync_clock(raw: CcxtExchange) -> None:
+    """用最小 RTT 样本校准服务器时间差
+
+    ccxt 的 `load_time_difference` 用"响应到达时间 - 服务器时间"估算,
+    会把单向响应延迟算进偏移; 慢响应时客户端时间戳反而超前服务器 1s,
+    触发币安 -1021。这里取多次样本中 RTT 最小的一次, 用请求中点估算
+    服务器时间, 并额外保留安全余量（宁可略落后, 不发未来时间戳）。
+    """
+    client = cast(_ClockSyncClient, raw)
+    try:
+        samples: list[tuple[int, int]] = []
+        for _ in range(_CLOCK_SYNC_SAMPLES):
+            before = client.milliseconds()
+            server = client.fetch_time()
+            after = client.milliseconds()
+            samples.append(
+                (after - before, (before + after) // 2 - server)
+            )
+        best_rtt, best_offset = min(samples)
+        client.options["timeDifference"] = (
+            best_offset + _CLOCK_SAFETY_MARGIN_MS
+        )
+        logger.info(
+            "时钟同步: offset=%dms rtt=%dms", best_offset, best_rtt
+        )
+    except Exception:
+        logger.warning("时钟同步失败, 沿用 ccxt 自动校正值", exc_info=True)
 
 
 def build_public_ccxt(raw_factory: RawCcxtFactory = ccxt.binance) -> CcxtExchange:
@@ -377,6 +432,7 @@ def build_private_ccxt(
     if is_test:
         raw.enable_demo_trading(True)
     raw.load_markets()
+    _sync_clock(raw)
     return raw
 
 
@@ -461,6 +517,21 @@ class BinanceExchange(_MarketDataMixin, Exchange):
         self._private_exchange = private_exchange
         self._init_market_data(public_exchange)
 
+    def _retry_on_nonce(self, action: str, call: Callable[[], _T]) -> _T:
+        """-1021 时钟偏移自愈: 重新校时后重试一次, 其余异常原样抛出
+
+        启动时的一次性校时无法覆盖运行期系统时钟跳变; 收到明确的时间戳
+        拒绝时刷新偏移再试一次。只重试一次, 避免在持续偏移下放大请求。
+        """
+        try:
+            return call()
+        except ccxt.InvalidNonce:
+            logger.warning(
+                "请求时间戳被拒(-1021), 重新同步时钟后重试: %s", action
+            )
+            _sync_clock(self._private_exchange)
+            return call()
+
     # ---- TradingPort ----
 
     def place(self, request: OrderRequest) -> OrderResult:
@@ -474,8 +545,9 @@ class BinanceExchange(_MarketDataMixin, Exchange):
             symbol_info.check_notional(price, quantity)
 
         params = to_ccxt_order_params(request)
-        try:
-            order = self._private_exchange.create_order(
+
+        def create() -> CcxtOrder:
+            return self._private_exchange.create_order(
                 symbol=request.symbol.ccxt(),
                 type=request.type.value,
                 side=request.side.value,
@@ -483,6 +555,9 @@ class BinanceExchange(_MarketDataMixin, Exchange):
                 price=price,
                 params=params,
             )
+
+        try:
+            order = self._retry_on_nonce("下单", create)
         except Exception as e:
             logger.debug(
                 "下单失败: symbol: %s, type: %s, side: %s, quantity: %s, price: %s, params: %s",
@@ -499,12 +574,15 @@ class BinanceExchange(_MarketDataMixin, Exchange):
         return to_order_result(order, request.symbol)
 
     def query(self, custom_id: str, symbol: Symbol) -> OrderResult | None:
-        try:
-            order = self._private_exchange.fetch_order(
+        def fetch() -> CcxtOrder:
+            return self._private_exchange.fetch_order(
                 id="",
                 symbol=symbol.ccxt(),
                 params={"origClientOrderId": custom_id},
             )
+
+        try:
+            order = self._retry_on_nonce("查询订单", fetch)
         except ccxt.OrderNotFound:
             logger.info("订单不存在: %s", custom_id)
             return None
@@ -515,12 +593,15 @@ class BinanceExchange(_MarketDataMixin, Exchange):
         return to_order_result(order, symbol)
 
     def cancel(self, custom_id: str, symbol: Symbol) -> OrderResult | None:
-        try:
-            order = self._private_exchange.cancel_order(
+        def cancel_order() -> CcxtOrder:
+            return self._private_exchange.cancel_order(
                 id="",
                 symbol=symbol.ccxt(),
                 params={"origClientOrderId": custom_id},
             )
+
+        try:
+            order = self._retry_on_nonce("撤单", cancel_order)
         except ccxt.OrderNotFound:
             logger.info("撤单时订单不存在: %s", custom_id)
             return None
@@ -533,19 +614,23 @@ class BinanceExchange(_MarketDataMixin, Exchange):
     # ---- AccountPort ----
 
     def balance(self, coin: str) -> float:
+        def fetch() -> dict[str, CcxtCoinBalance]:
+            return self._private_exchange.fetch_balance()
+
         try:
-            balance = self._private_exchange.fetch_balance()
+            balance = self._retry_on_nonce("查询余额", fetch)
         except Exception as e:
             raise _translate_error(e, "查询余额") from e
         return float(balance[coin.upper()]["free"])
 
     def positions(self, symbol: Symbol | None = None) -> list[Position]:
+        def fetch() -> list[CcxtPosition]:
+            if symbol is not None:
+                return self._private_exchange.fetch_positions([symbol.ccxt()])
+            return self._private_exchange.fetch_positions()
+
         try:
-            raw_positions = (
-                self._private_exchange.fetch_positions([symbol.ccxt()])
-                if symbol is not None
-                else self._private_exchange.fetch_positions()
-            )
+            raw_positions = self._retry_on_nonce("查询持仓", fetch)
         except Exception as e:
             raise _translate_error(e, "查询持仓") from e
         positions: list[Position] = []
@@ -581,8 +666,12 @@ class BinanceExchange(_MarketDataMixin, Exchange):
 
     def cancel_open_orders(self, symbol: Symbol) -> list[OrderResult]:
         """撤销该交易对所有挂单（非端口能力, 仅 demo 使用）"""
+
+        def fetch() -> list[CcxtOpenOrder]:
+            return self._private_exchange.fetch_open_orders(symbol.ccxt())
+
         try:
-            raw_orders = self._private_exchange.fetch_open_orders(symbol.ccxt())
+            raw_orders = self._retry_on_nonce("查询挂单", fetch)
         except Exception as e:
             raise _translate_error(e, "查询挂单") from e
         results: list[OrderResult] = []

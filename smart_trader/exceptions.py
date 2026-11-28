@@ -14,6 +14,7 @@ class ErrorCode(Enum):
     INSUFFICIENT_FUNDS = "insufficient_funds"
     EXCHANGE_RATE_LIMITED = "exchange_rate_limited"
     EXCHANGE_UNAVAILABLE = "exchange_unavailable"
+    EXCHANGE_TIMESTAMP_INVALID = "exchange_timestamp_invalid"
     EXCHANGE_ERROR = "exchange_error"
     SYMBOL_INFO_UNAVAILABLE = "symbol_info_unavailable"
     MARKET_DATA_UNAVAILABLE = "market_data_unavailable"

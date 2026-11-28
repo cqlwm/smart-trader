@@ -79,8 +79,9 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 
 ## 五、异常策略
 
-- 适配器翻译：post only 被拒 → `ORDER_WOULD_TAKE_LIQUIDITY`；确定性拒绝 → `ORDER_REJECTED`；余额不足 → `INSUFFICIENT_FUNDS`；限频/网络 → `EXCHANGE_RATE_LIMITED` / `EXCHANGE_UNAVAILABLE`；其它 → `EXCHANGE_ERROR`。
-- 可重试 vs 不可重试由 `ErrorCode` 区分，重试逻辑在调用方（如追单器）。
+- 适配器翻译：post only 被拒 → `ORDER_WOULD_TAKE_LIQUIDITY`；确定性拒绝 → `ORDER_REJECTED`；余额不足 → `INSUFFICIENT_FUNDS`；限频/网络 → `EXCHANGE_RATE_LIMITED` / `EXCHANGE_UNAVAILABLE`；币安 -1021 时间戳超前 → `EXCHANGE_TIMESTAMP_INVALID`（确定性，订单未成立，删预写行）；其它 → `EXCHANGE_ERROR`。
+- 私有 ccxt 实例构造后做一次时钟校准：取 3 个样本中 RTT 最小者，用请求中点估算服务器时间，并保留 100ms 安全余量写入 `timeDifference`；ccxt 自带的"响应到达 - 服务器时间"会把单向延迟算成偏移，慢响应时会触发 -1021。运行期收到 -1021 时重新校时并**只重试一次**（覆盖系统时钟在进程运行中跳变/漂移的情况），仍失败则按 `EXCHANGE_TIMESTAMP_INVALID` 快速失败。
+- 可重试 vs 不可重试由 `ErrorCode` 区分，重试逻辑在调用方（如追单器）。`-1021` 不得按瞬时网络错误重试，否则追单器会连续预写成百条 WAL 行。
 - 业务层捕获 `SmartTraderError` 记录日志，不让单次下单失败终止整个数据循环。
 
 ## 六、模块地图

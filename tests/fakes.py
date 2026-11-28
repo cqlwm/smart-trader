@@ -463,6 +463,11 @@ class FakeCcxtExchange(CcxtExchange):
         self.create_order_error: Exception | None = None
         self.fetch_order_error: Exception | None = None
         self.cancel_order_error: Exception | None = None
+        # 一次性错误: 用于验证 -1021 重新校时后重试一次
+        self.create_order_error_once: Exception | None = None
+        self.fetch_order_error_once: Exception | None = None
+        self.cancel_order_error_once: Exception | None = None
+        self.fetch_time_calls = 0
         self.positions_result: list[CcxtPosition] = []
         self.positions_error: Exception | None = None
         self.balance_error: Exception | None = None
@@ -470,6 +475,17 @@ class FakeCcxtExchange(CcxtExchange):
         self.exchange_info_response: dict[str, Any] = {"symbols": []}
         self.ohlcv: list[list[float]] = []
         self.ticker_last: float = 0.5
+        # 时钟校准接缝: 构造期 _sync_clock 读取这两个值
+        self.options: dict[str, Any] = {}
+        self.now_ms: int = 1_700_000_000_000
+        self.server_time_ms: int = self.now_ms
+        self.fetch_time_error: Exception | None = None
+
+    def fetch_time(self, params: dict[str, Any] | None = None) -> int:
+        self.fetch_time_calls += 1
+        if self.fetch_time_error is not None:
+            raise self.fetch_time_error
+        return self.server_time_ms
 
     def create_order(
         self,
@@ -480,6 +496,10 @@ class FakeCcxtExchange(CcxtExchange):
         price: float | None = None,
         params: CcxtOrderParams | None = None,
     ) -> CcxtOrder:
+        if self.create_order_error_once is not None:
+            error = self.create_order_error_once
+            self.create_order_error_once = None
+            raise error
         if self.create_order_error is not None:
             raise self.create_order_error
         self.create_order_calls.append(
@@ -497,6 +517,10 @@ class FakeCcxtExchange(CcxtExchange):
     def fetch_order(
         self, id: str, symbol: str, params: CcxtClientOrderIdParams | None = None
     ) -> CcxtOrder:
+        if self.fetch_order_error_once is not None:
+            error = self.fetch_order_error_once
+            self.fetch_order_error_once = None
+            raise error
         if self.fetch_order_error is not None:
             raise self.fetch_order_error
         self.fetch_order_calls.append({"id": id, "symbol": symbol, "params": params})
@@ -506,6 +530,10 @@ class FakeCcxtExchange(CcxtExchange):
     def cancel_order(
         self, id: str, symbol: str, params: CcxtClientOrderIdParams | None = None
     ) -> CcxtOrder:
+        if self.cancel_order_error_once is not None:
+            error = self.cancel_order_error_once
+            self.cancel_order_error_once = None
+            raise error
         if self.cancel_order_error is not None:
             raise self.cancel_order_error
         self.cancel_order_calls.append({"id": id, "symbol": symbol, "params": params})
@@ -546,7 +574,7 @@ class FakeCcxtExchange(CcxtExchange):
         return {"last": self.ticker_last}
 
     def milliseconds(self) -> int:
-        return 1_700_000_000_000
+        return self.now_ms
 
     def fapiPublicGetExchangeInfo(self) -> dict[str, Any]:
         self.exchange_info_get_calls += 1

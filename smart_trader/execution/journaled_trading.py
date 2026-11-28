@@ -31,6 +31,7 @@ _SETTLED_ERROR_CODES = frozenset(
         ErrorCode.ORDER_NOTIONAL_TOO_SMALL,
         ErrorCode.ORDER_QUANTITY_TOO_SMALL,
         ErrorCode.EXCHANGE_RATE_LIMITED,
+        ErrorCode.EXCHANGE_TIMESTAMP_INVALID,
         ErrorCode.ORDER_NOT_FOUND,
     }
 )

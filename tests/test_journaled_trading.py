@@ -247,6 +247,7 @@ class TestPlaceSettled:
             ErrorCode.INSUFFICIENT_FUNDS,
             ErrorCode.ORDER_NOTIONAL_TOO_SMALL,
             ErrorCode.EXCHANGE_RATE_LIMITED,
+            ErrorCode.EXCHANGE_TIMESTAMP_INVALID,
         ],
     )
     def test_deterministic_rejection_discards_row(

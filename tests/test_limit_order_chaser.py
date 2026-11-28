@@ -125,6 +125,22 @@ class TestChaseOpenOnly:
         assert chaser.chase_open_only(0.5) is not None
         assert placed_prices(trading) == pytest.approx([0.5, 0.5 - TICK_SIZE])
 
+    def test_stops_on_timestamp_rejection(self):
+        """时钟错误重试无意义: 必须立即停止, 不能刷出成百上千预写单"""
+        trading = FakeTradingPort()
+        trading.queue_place(
+            SmartTraderError(
+                ErrorCode.EXCHANGE_TIMESTAMP_INVALID, "Timestamp ahead"
+            )
+        )
+        chaser = build_chaser(trading, FakeMarketDataPort())
+
+        with pytest.raises(SmartTraderError) as exc:
+            chaser.chase_open_only(0.5)
+
+        assert exc.value.error_code is ErrorCode.EXCHANGE_TIMESTAMP_INVALID
+        assert len(trading.placed) == 1, "时间戳错误不得递进价格重试"
+
     def test_stops_on_deterministic_rejection(self):
         """确定性拒绝(名义价值/精度)时立刻失败, 不递进价格重试"""
         trading = FakeTradingPort()

@@ -363,6 +363,11 @@ class TestPlace:
                 True,
             ),
             (ccxt.RequestTimeout("timeout"), ErrorCode.EXCHANGE_UNAVAILABLE, True),
+            (
+                ccxt.InvalidNonce("Timestamp ahead of server"),
+                ErrorCode.EXCHANGE_TIMESTAMP_INVALID,
+                False,
+            ),
             (ccxt.ExchangeError("未知错误"), ErrorCode.EXCHANGE_ERROR, False),
         ],
     )
@@ -379,7 +384,46 @@ class TestPlace:
         assert exc.value.is_transient is transient
 
 
+    def test_invalid_nonce_resyncs_clock_and_retries_place(self):
+        """-1021 是一次性时钟偏移: 重新校时后重试一次即可成功"""
+        exchange, fake = build_exchange()
+        fake.create_order_error_once = ccxt.InvalidNonce("Timestamp ahead")
+
+        result = exchange.place(build_request())
+
+        assert result.status is OrderStatus.OPEN
+        assert len(fake.create_order_calls) == 1
+        assert fake.fetch_time_calls == 3, "重试前必须重新校准时钟"
+
+    def test_invalid_nonce_retry_failure_is_not_retried_again(self):
+        exchange, fake = build_exchange()
+        fake.create_order_error = ccxt.InvalidNonce("Timestamp ahead")
+
+        with pytest.raises(SmartTraderError) as exc:
+            exchange.place(build_request())
+
+        assert exc.value.error_code is ErrorCode.EXCHANGE_TIMESTAMP_INVALID
+        assert fake.fetch_time_calls == 3, "只允许重新校时一次"
+
+
 class TestQuery:
+    def test_invalid_nonce_resyncs_clock_and_retries_query(self):
+        exchange, fake = build_exchange()
+        fake.fetch_order_result = {
+            "clientOrderId": "cid1",
+            "status": "open",
+            "side": "buy",
+            "price": "0.5",
+            "amount": "10",
+            "filled": "0",
+        }
+        fake.fetch_order_error_once = ccxt.InvalidNonce("Timestamp ahead")
+
+        result = exchange.query("cid1", SYMBOL)
+
+        assert result is not None and result.status is OrderStatus.OPEN
+        assert fake.fetch_time_calls == 3
+
     def test_returns_domain_result(self):
         exchange, fake = build_exchange()
         fake.fetch_order_result = {
@@ -676,6 +720,39 @@ class TestCcxtConstruction:
         assert public.demo_enabled is False
         assert private.load_markets_calls == 1 and public.load_markets_calls == 1, (
             "双实例构造时都预载市场, 启动即暴露网络问题"
+        )
+
+    def test_private_exchange_applies_rtt_adjusted_clock_offset(self):
+        """本机快于服务器时必须写入可用偏移, 并留出安全余量"""
+        fakes: list[FakeCcxtExchange] = []
+
+        def factory(options: ConstructorArgs) -> FakeCcxtExchange:
+            fake = FakeCcxtExchange()
+            fake.now_ms = 1_700_000_000_000
+            fake.server_time_ms = 1_699_999_999_400  # 本机快 600ms
+            fakes.append(fake)
+            return fake
+
+        build_private_ccxt("key123", "secret456", raw_factory=factory)
+
+        fake = fakes[0]
+        assert fake.options["timeDifference"] == 700, (
+            "offset(600) + 安全余量(100) 必须在构造期写入"
+        )
+
+    def test_clock_sync_failure_does_not_block_construction(self):
+        fakes: list[FakeCcxtExchange] = []
+
+        def factory(options: ConstructorArgs) -> FakeCcxtExchange:
+            fake = FakeCcxtExchange()
+            fake.fetch_time_error = RuntimeError("time endpoint down")
+            fakes.append(fake)
+            return fake
+
+        build_private_ccxt("key123", "secret456", raw_factory=factory)
+
+        assert "timeDifference" not in fakes[0].options, (
+            "同步失败沿用 ccxt 自动校正值, 构造不得中断"
         )
 
 
