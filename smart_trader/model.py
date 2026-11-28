@@ -169,6 +169,28 @@ class EntryMode(Enum):
     TREND = "trend"  # 顺势阶梯: 顺盈利方向走出间距才加仓
 
 
+class ExchangeName(Enum):
+    """交易所适配器标识（当前仅 Binance）"""
+
+    BINANCE = "binance"
+
+
+class ExchangeAccountType(Enum):
+    """交易所账户类型"""
+
+    LIVE = "live"  # 真实资金
+    DEMO = "demo"  # 币安 Demo Trading
+    PAPER = "paper"  # 应用内部模拟盘
+
+
+class ExchangeAccountStatus(Enum):
+    """账户连接测试结果（仅展示, 不阻断运行）"""
+
+    UNVALIDATED = "unvalidated"
+    VALID = "valid"
+    INVALID = "invalid"
+
+
 class StrategyLifecycle(Enum):
     """策略实例生命周期（停用流程的持久化状态）"""
 
@@ -237,6 +259,7 @@ class StrategyRuntime(BaseModel):
     position_side: PositionSide
     timeframe: str
     is_running: bool
+    account_id: str = ""
     heartbeat_at: str = ""
     reconcile: ReconcileSnapshot | None = None
 
@@ -499,6 +522,24 @@ class PositionCloseReason(Enum):
     ORPHAN_REAPED = "orphan_reaped"
     ENTRY_DISCARDED = "entry_discarded"
     ABANDONED = "abandoned"
+
+
+class RoundStatus(Enum):
+    """策略执行轮次状态"""
+
+    RUNNING = "running"  # 正常统计与交易
+    CLOSING = "closing"  # 已触发结束事件, 等待敞口清零; 禁止开新仓
+    CLOSED = "closed"  # 已结算
+
+
+class RoundCloseReason(Enum):
+    """策略执行轮次结束原因（审计字段）"""
+
+    GOAL_REACHED = "goal_reached"  # 轮次目标达成
+    MANUAL_CLOSE = "manual_close"  # 手动全平 / kill switch / 停用 close_all
+    MAX_ORDER_STOP_LOSS = "max_order_stop_loss"  # 达到最大层数止损
+    EXTERNAL_RECONCILED = "external_reconciled"  # 外部对账导致清仓
+    ABANDONED = "abandoned"  # 停用抛弃
 
 
 class MarketSignal(BaseModel):

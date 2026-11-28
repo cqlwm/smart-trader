@@ -10,7 +10,17 @@ schema 的**唯一来源**: 列定义、约束、索引都只在这里出现一�
 有意变更库结构时: 先改本文件 → 同步更新等价性测试的冻结快照。
 """
 
-from sqlalchemy import REAL, Column, Index, Integer, MetaData, Table, Text, text
+from sqlalchemy import (
+    REAL,
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    PrimaryKeyConstraint,
+    Table,
+    Text,
+    text,
+)
 
 metadata = MetaData()
 
@@ -43,12 +53,15 @@ grid_positions = Table(
     # 审计列必须排在表尾: 存量库迁移用 ALTER TABLE ADD COLUMN(只能追加),
     # 建列位置与冻结契约一致才能通过结构等价测试
     Column("closed_reason", Text),
+    # 归属执行轮次; 存量行为 NULL, 由策略启动时收编
+    Column("round_id", Text),
 )
 Index(
     "idx_grid_positions_strategy",
     grid_positions.c.strategy_key,
     grid_positions.c.active,
 )
+Index("idx_grid_positions_round", grid_positions.c.round_id)
 
 # ---- orders: 订单流水（先落行、再发交易所） ----
 # `status` 为空 = 结果未确认, 承担 WAL 标记与对账线索。
@@ -155,4 +168,119 @@ strategy_kline_state = Table(
     Column("strategy_key", Text, primary_key=True),
     Column("last_finished_kline_ms", Integer, nullable=False),
     Column("updated_at", Text, nullable=False),
+)
+
+# ---- strategy_rounds: 策略执行轮次 ----
+# 一行 = 一个轮次; 价格/数量仍由 orders 派生, 本表只保存轮次账务与状态。
+
+strategy_rounds = Table(
+    "strategy_rounds",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("strategy_key", Text, nullable=False),
+    Column("seq", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("close_reason", Text),
+    Column[float]("realized_baseline", REAL, nullable=False, server_default=text("0")),
+    Column[float]("max_loss", REAL, nullable=False, server_default=text("0")),
+    Column[float]("realized_pnl", REAL, nullable=False, server_default=text("0")),
+    Column[float]("unrealized_pnl", REAL, nullable=False, server_default=text("0")),
+    Column[float]("total_pnl", REAL, nullable=False, server_default=text("0")),
+    Column[float]("target_amount", REAL, nullable=False, server_default=text("0")),
+    Column("started_at", Text, nullable=False),
+    Column("triggered_at", Text),
+    Column("closed_at", Text),
+    Column("updated_at", Text, nullable=False),
+)
+Index(
+    "idx_strategy_rounds_current",
+    strategy_rounds.c.strategy_key,
+    strategy_rounds.c.status,
+)
+Index(
+    "idx_strategy_rounds_seq",
+    strategy_rounds.c.strategy_key,
+    strategy_rounds.c.seq,
+)
+
+# ---- exchange_accounts: 交易所账户 ----
+# 密钥只存 Fernet 密文; api_key_hint 用于列表展示, 不得存明文。
+
+exchange_accounts = Table(
+    "exchange_accounts",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False, unique=True),
+    Column("exchange", Text, nullable=False),
+    Column("account_type", Text, nullable=False),
+    Column("api_key_encrypted", Text),
+    Column("api_secret_encrypted", Text),
+    Column("api_key_hint", Text, nullable=False, server_default=text("''")),
+    Column("enabled", Integer, nullable=False, server_default=text("1")),
+    Column("status", Text, nullable=False, server_default=text("'unvalidated'")),
+    Column("last_validated_at", Text),
+    Column("validation_error", Text),
+    Column[float](
+        "paper_initial_balance", REAL, nullable=False, server_default=text("10000")
+    ),
+    Column[float](
+        "paper_fee_rate", REAL, nullable=False, server_default=text("0.0005")
+    ),
+    Column[float](
+        "paper_slippage_rate", REAL, nullable=False, server_default=text("0")
+    ),
+    Column("version", Integer, nullable=False, server_default=text("1")),
+    Column("created_by", Text, nullable=False, server_default=text("'web'")),
+    Column("updated_by", Text, nullable=False, server_default=text("'web'")),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+
+# ---- paper_*: 内部模拟盘状态（与策略 orders / grid_positions 分离） ----
+
+paper_account_state = Table(
+    "paper_account_state",
+    metadata,
+    Column("account_id", Text, primary_key=True),
+    Column[float]("initial_balance", REAL, nullable=False),
+    Column[float]("cash_balance", REAL, nullable=False),
+    Column[float]("realized_pnl", REAL, nullable=False, server_default=text("0")),
+    Column[float]("fees_paid", REAL, nullable=False, server_default=text("0")),
+    Column("updated_at", Text, nullable=False),
+)
+
+paper_orders = Table(
+    "paper_orders",
+    metadata,
+    Column("account_id", Text, nullable=False),
+    Column("custom_id", Text, nullable=False),
+    Column("symbol", Text, nullable=False),
+    Column("side", Text, nullable=False),
+    Column[float]("quantity", REAL, nullable=False),
+    Column[float]("price", REAL),
+    Column[float]("filled_qty", REAL, nullable=False, server_default=text("0")),
+    Column[float]("avg_price", REAL),
+    Column("status", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("account_id", "custom_id"),
+)
+Index(
+    "idx_paper_orders_symbol",
+    paper_orders.c.account_id,
+    paper_orders.c.symbol,
+    paper_orders.c.status,
+)
+
+paper_positions = Table(
+    "paper_positions",
+    metadata,
+    Column("account_id", Text, nullable=False),
+    Column("symbol", Text, nullable=False),
+    Column("position_side", Text, nullable=False),
+    Column[float]("quantity", REAL, nullable=False),
+    Column[float]("avg_price", REAL, nullable=False, server_default=text("0")),
+    Column[float]("realized_pnl", REAL, nullable=False, server_default=text("0")),
+    Column("updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("account_id", "symbol"),
 )

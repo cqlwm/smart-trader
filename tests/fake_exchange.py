@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from smart_trader.exceptions import ErrorCode, SmartTraderError
-from smart_trader.exchange.ports import AccountPort, TradingPort
+from smart_trader.exchange.ports import TradingAccountPort
 from smart_trader.model import (
     OrderRequest,
     OrderResult,
@@ -70,7 +70,7 @@ def _load_entry(data: dict[str, object]) -> BookEntry:
     )
 
 
-class StatefulFakeExchange(TradingPort, AccountPort):
+class StatefulFakeExchange(TradingAccountPort):
     """内存订单簿交易所, 支持 one-shot 故障注入与 JSON 持久化
 
     AccountPort 语义: 净持仓 = 簿内 BUY 成交 - SELL 成交 - 外部平仓脚本扣减,

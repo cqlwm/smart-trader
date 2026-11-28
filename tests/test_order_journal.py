@@ -18,9 +18,15 @@ from smart_trader.model import (
     OrderStatus,
     PositionCloseReason,
     PositionSide,
+    RoundCloseReason,
+    RoundStatus,
 )
 from smart_trader.storage.order_journal import OrderJournal
-from smart_trader.storage.records import GridPositionRow, OrderRecord
+from smart_trader.storage.records import (
+    GridPositionRow,
+    OrderRecord,
+    StrategyRoundRow,
+)
 from tests.fakes import make_order_record, make_position_row
 from tests.test_storage_schema import create_pre_reason_database
 
@@ -291,6 +297,7 @@ class TestSchemaGuard:
         conn = sqlite3.connect(db_path)
         try:
             conn.execute("ALTER TABLE grid_positions ADD COLUMN closed_reason TEXT")
+            conn.execute("ALTER TABLE grid_positions ADD COLUMN round_id TEXT")
             conn.commit()
         finally:
             conn.close()
@@ -331,22 +338,28 @@ class TestSchemaGuard:
         db_path = str(tmp_path / "legacy.db")
         create_pre_reason_database(db_path, with_position=True)
 
-        script = (
+        scripts = (
             Path(__file__).parent.parent
             / "scripts"
             / "migrations"
-            / "001_add_grid_positions_closed_reason.py"
+            / "001_add_grid_positions_closed_reason.py",
+            Path(__file__).parent.parent
+            / "scripts"
+            / "migrations"
+            / "010_add_strategy_rounds.py",
         )
-        result = subprocess.run(
-            [sys.executable, str(script), db_path],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        assert result.returncode == 0, (
-            f"编号迁移脚本执行失败: stdout={result.stdout} stderr={result.stderr}"
-        )
+        for script in scripts:
+            result = subprocess.run(
+                [sys.executable, str(script), db_path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert result.returncode == 0, (
+                f"编号迁移脚本 {script.name} 执行失败: "
+                f"stdout={result.stdout} stderr={result.stderr}"
+            )
 
         journal = OrderJournal(db_path)
         try:
@@ -495,3 +508,141 @@ class TestKlineWatermark:
 
         assert journal.get_kline_watermark(STRATEGY_KEY) == 1_700_000_000_000
         assert journal.get_kline_watermark(OTHER_KEY) == 1_700_000_120_000
+
+
+class TestStrategyRounds:
+    """strategy_rounds 表: 轮次 CRUD / 当前轮 / 序号 / 仓位归属"""
+
+    @staticmethod
+    def _round(
+        round_id: str = "RND1",
+        *,
+        seq: int = 1,
+        status: RoundStatus = RoundStatus.RUNNING,
+        **overrides: object,
+    ) -> StrategyRoundRow:
+        fields: dict[str, object] = {
+            "id": round_id,
+            "strategy_key": STRATEGY_KEY,
+            "seq": seq,
+            "status": status,
+            "started_at": "2026-01-01T00:00:00+00:00",
+        }
+        fields.update(overrides)
+        return StrategyRoundRow.model_validate(fields)
+
+    def test_save_and_load_round(self, journal: OrderJournal):
+        journal.save_round(
+            self._round(
+                total_pnl=12.5,
+                max_loss=4.0,
+                target_amount=8.0,
+            )
+        )
+
+        loaded = journal.load_round("RND1")
+
+        assert loaded is not None
+        assert loaded.status is RoundStatus.RUNNING
+        assert loaded.total_pnl == pytest.approx(12.5)
+        assert loaded.max_loss == pytest.approx(4.0)
+        assert loaded.updated_at, "保存时必须刷新 updated_at"
+
+    def test_save_round_upserts_without_changing_started_at(
+        self, journal: OrderJournal
+    ):
+        journal.save_round(self._round(started_at="2026-01-01T00:00:00+00:00"))
+        journal.save_round(
+            self._round(
+                status=RoundStatus.CLOSED,
+                close_reason=RoundCloseReason.GOAL_REACHED,
+                closed_at="2026-01-02T00:00:00+00:00",
+                started_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+
+        loaded = journal.load_round("RND1")
+
+        assert loaded is not None
+        assert loaded.status is RoundStatus.CLOSED
+        assert loaded.close_reason is RoundCloseReason.GOAL_REACHED
+        assert loaded.started_at == "2026-01-01T00:00:00+00:00", (
+            "started_at 是首写事实, 后续保存不得覆盖"
+        )
+
+    def test_current_round_ignores_closed(self, journal: OrderJournal):
+        journal.save_round(self._round("RND1", seq=1))
+        journal.save_round(
+            self._round(
+                "RND2",
+                seq=2,
+                status=RoundStatus.CLOSING,
+                close_reason=RoundCloseReason.MANUAL_CLOSE,
+            )
+        )
+        journal.save_round(
+            self._round(
+                "RND3",
+                seq=3,
+                status=RoundStatus.CLOSED,
+                close_reason=RoundCloseReason.GOAL_REACHED,
+            )
+        )
+
+        current = journal.load_current_round(STRATEGY_KEY)
+
+        assert current is not None
+        assert current.id == "RND2", "当前轮取未结束轮次中序号最大者"
+
+    def test_next_round_seq_starts_at_one_and_increments(
+        self, journal: OrderJournal
+    ):
+        assert journal.next_round_seq(STRATEGY_KEY) == 1
+
+        journal.save_round(self._round("RND1", seq=1))
+        journal.save_round(self._round("RND2", seq=2))
+
+        assert journal.next_round_seq(STRATEGY_KEY) == 3
+
+    def test_rounds_are_isolated_by_strategy(self, journal: OrderJournal):
+        journal.save_round(self._round("RND1", seq=1))
+        journal.save_round(
+            StrategyRoundRow(
+                id="RND9",
+                strategy_key=OTHER_KEY,
+                seq=1,
+                status=RoundStatus.RUNNING,
+                started_at="2026-01-01T00:00:00+00:00",
+            )
+        )
+
+        rows = journal.load_rounds(STRATEGY_KEY, limit=10)
+
+        assert [row.id for row in rows] == ["RND1"]
+
+    def test_assign_positions_round_and_load_by_round(
+        self, journal: OrderJournal
+    ):
+        journal.upsert_position(make_position_row("POS1"))
+        journal.upsert_position(make_position_row("POS2"))
+
+        journal.assign_positions_round(["POS1", "POS2"], "RND1")
+
+        rows = journal.load_positions_for_round("RND1")
+        assert [row.id for row in rows] == ["POS1", "POS2"]
+        assert all(row.round_id == "RND1" for row in rows)
+
+    def test_load_positions_for_round_can_exclude_closed(
+        self, journal: OrderJournal
+    ):
+        journal.upsert_position(make_position_row("POS1", round_id="RND1"))
+        journal.upsert_position(make_position_row("POS2", round_id="RND1"))
+        journal.close_position("POS1", PositionCloseReason.EXIT_SETTLED)
+
+        all_rows = journal.load_positions_for_round("RND1")
+        active_rows = journal.load_positions_for_round(
+            "RND1", include_closed=False
+        )
+
+        assert [row.id for row in all_rows] == ["POS1", "POS2"]
+        assert [row.id for row in active_rows] == ["POS2"]

@@ -85,11 +85,16 @@ cd web && npm install && cd ..
 # 必填：项目根目录绝对路径，账本写入 ${PROJECT_PATH}/.data/smart_trader.db
 PROJECT_PATH=/path/to/smart-trader
 
-# 必填：币安合约 API 凭据（建议只开合约交易权限，关闭提币，配置 IP 白名单）
+# 必填：币安合约 API 凭据（仅迁移脚本 011 用于播种 default 账户；
+# 新账户请在控制台「账户」页创建，密钥加密存储）
 BINANCE_API_KEY_MAIN=
 BINANCE_API_SECRET_MAIN=
-# True = 测试网/模拟盘；False = 实盘
+# True = 币安 Demo Trading；False = 实盘
 BINANCE_IS_TEST_MAIN=True
+
+# 必填：账户密钥加密主密钥（live/demo 账户需要；paper 不需要）
+# 生成示例：openssl rand -hex 32
+SMART_TRADER_SECRET_KEY=
 
 # 可选
 LOG_LEVEL=INFO              # 日志级别，默认 INFO
@@ -120,6 +125,9 @@ uv run python scripts/migrations/005_add_position_acks.py "$DB"
 uv run python scripts/migrations/006_convert_per_order_amount.py "$DB"
 uv run python scripts/migrations/008_add_entry_mode.py "$DB"
 uv run python scripts/migrations/009_add_strategy_lifecycle.py "$DB"
+uv run python scripts/migrations/010_add_strategy_rounds.py "$DB"
+uv run python scripts/migrations/011_add_exchange_accounts.py "$DB"
+uv run python scripts/migrations/012_add_paper_tables.py "$DB"
 ```
 
 如需从 `template/` 导入初始策略配置，再执行 `004_seed_template_configs.py`（不覆盖已编辑的配置）。

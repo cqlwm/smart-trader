@@ -867,3 +867,163 @@ clamp。补偿与实时路径的差异只在下单行为与价格来源。
 **失败语义**：行情查询或下单抛 `SmartTraderError` 时，`_on_kline_finished`
 整根跳过且不写水位，下一根完成 K 线重试；部分已挂出的单由下一次执行按
 pending exit 规则收敛，不会无限重复。
+
+## 十一、策略执行轮次设计（P4）
+
+### 1. 为什么轮次是独立账本实体
+
+"本轮盈亏"无法从当前活跃仓位派生：单层止损离场后仓位会被归档并移出
+`self.positions`，其已实现亏损必须仍计入本轮。若把轮次做成"按时间窗口
+临时聚合"，重启、归档、部分成交都会让统计漂移。因此：
+
+- `strategy_rounds` 持久化轮次状态、基线、R、目标与最终快照；
+- `grid_positions.round_id` 提供仓位 → 轮次的稳定归属；
+- 轮次结束是显式状态迁移，不靠"当前是否空仓"推断（空仓可能只是等待下一次入场）。
+
+### 2. 已实现盈亏如何跨归档累计
+
+`RoundManager` 持有两个内存量：
+
+- `_archived_realized`：本轮已归档仓位的已实现盈亏之和；
+- `_archived_ids`：已计入的仓位号，防止重复归档导致重复计数。
+
+`SignalGridStrategy._archive` 在**账本归档成功且仓位移出内存后**调用
+`RoundManager.on_positions_archived`，保证同一时刻只有"活跃仓位"或"已归档累加器"
+之一持有该仓位盈亏。重启时：
+
+1. 读取当前轮次行（含 `realized_baseline`）；
+2. 加载该轮全部仓位（含归档），把归档仓位的 `realized_pnl` 放入累加器；
+3. 活跃仓位仍由 `self.positions` 提供；
+4. `round_realized = 累加器 + Σ 活跃仓位.realized_pnl − realized_baseline`。
+
+`realized_baseline` 只在收编存量仓位时增加（收编仓位已有的已实现盈亏），
+避免升级前盈亏被算进新轮。
+
+### 3. R 与目标的口径
+
+- `round_total = round_realized + round_unrealized`；
+- `R = max(0, -min(round_total))`，每根完成 K 线采样并单调抬升；
+- `target = max(ratio × R, min_profit)`，仅 `enable_round_take_profit=True` 时参与触发；
+- 触发条件 `running && target > 0 && round_total >= target`；
+- 进入 `closing` 时目标金额冻结为触发值（R 仍继续更新，用于最终统计），
+  避免收尾期新低把展示目标不断抬高。
+
+选择"累计盈亏最低点"而不是"所有亏损之和"：后者会把已实现亏损与浮动亏损重复相加，
+且无法表达"浮亏被后续浮盈抵消"；前者是净值口径，单层止损的已实现亏损自然包含在内。
+
+### 4. 状态机与锁存
+
+`running → closing → closed` 单向；触发后锁存 `closing`，即使价格回落也不回退。
+原因：本系统的"全平"是逐根挂/撤限价单，不是原子市价动作；不锁存会在目标附近
+反复触发，造成抖动与磨损。
+
+`closing` 期间：
+
+- `RoundStateGate` 拦截所有新开仓；
+- `RoundExitPolicy` 对全部有敞口/存活订单的仓位产出 `force=True`；
+- 出场单仍由 `PositionLifecycle.track_pending_exits` 逐根跟踪；
+- 敞口清零后，剩余零敞口空仓位立即按 `orphan_reaped` 归档，再 `complete_close`。
+
+### 5. 结束事件与下一轮
+
+| 事件 | reason | 下一轮 |
+| --- | --- | --- |
+| 轮次目标达成 | `goal_reached` | 创建 |
+| 手动全平 / kill switch / close_all | `manual_close` | 创建 |
+| 达到最大层数止损 | `max_order_stop_loss` | 创建 |
+| 外部对账导致清仓 | `external_reconciled` | 创建 |
+| 停用抛弃 | `abandoned` | **不创建**（策略已不再管理） |
+
+`abandoned` 是唯一不创建下一轮的结束原因；策略重新启用/重启时由
+`RoundManager` 懒创建新轮。
+
+### 6. 为什么目标只允许 trend 模式
+
+当前 R 口径是"浮亏是趋势试错的成本，浮盈集中在趋势段"；网格模式的盈利来自
+震荡套利、风险来自单边浮亏，回撤/止盈口径不同。配置校验在
+`SignalGridStrategyConfig` / `StrategyConfigPayload` 两处同时拒绝
+`enable_round_take_profit=True && entry_mode=grid`，防止 UI 之外的调用绕过。
+
+### 7. 测试策略
+
+- `RoundManager` 纯单元测试：已实现 + 浮动合计、单层止损计入 R、R 棘轮、
+  目标下限、目标锁存、重启从账本重算、收编存量仓位基线、归档不重复计数；
+- 策略集成：目标触发后全部仓位 force 离场、收尾期禁止开仓、清零后新轮创建、
+  手动/上限止损/外部对账结束原因、abandon 不创建下一轮、重启后继续收尾；
+- 存储：`strategy_rounds` 结构等价、CRUD、`round_id` 迁移与幂等；
+- API/前端：轮次分页与进度视图、配置字段往返、详情页“轮次”Tab 构建通过。
+
+## 十二、多交易所账户与模拟盘设计（P5）
+
+### 1. 为什么账户是独立实体
+
+旧实现把凭据放在 `.env`，进程启动时构建唯一 `Exchange`，所有策略共享；
+这无法表达“同一策略逻辑跑在实盘 / Demo / 模拟盘”，也无法在前端管理多组密钥。
+账户成为 DB 实体后：策略只持有 `account_id`，运行时按账户解析客户端，
+账本仍以 `strategy_key` 隔离。
+
+### 2. 密钥只写不读
+
+| 决策 | 理由 |
+| --- | --- |
+| Key/Secret 用 Fernet 加密落库，主密钥来自 `SMART_TRADER_SECRET_KEY` | DB 文件泄露不等于密钥泄露；主密钥与 DB 分离 |
+| 列表/详情只返回 `api_key_hint`（前 4 + 后 4），不提供解密接口 | 前端不需要明文；避免 API 成为密钥读取面 |
+| 更新时密钥留空 = 保留旧值；只填一个则拒绝 | 防止误清空；表单不需要回填明文 |
+| 日志/异常禁止输出密钥；移除 `bootstrap.py` 前 5 位日志 | 日志常被集中采集，属于高风险泄露面 |
+| paper 账户不要求主密钥 | 模拟盘无真实凭据，降低本地开发门槛 |
+
+### 3. 账户解析与冲突隔离
+
+`ExchangeAccountRegistry.resolve(account_id)`：
+
+1. 读取账户行并校验 `enabled`；
+2. `live` / `demo`：`credentials()` 解密 → `create_binance_exchange(..., is_test=demo)`；
+3. `paper`：构造 `PaperExchange(account_id, paper_store, fee/slippage/initial_balance)`；
+4. 按 `account_id` 缓存成功实例；失败不缓存，下一次可重试（v1 更新密钥后仍需重启）。
+
+冲突键 `(account_id, symbol, position_side)`；`strategy_key` 仍全局唯一，
+同一策略逻辑跨账户必须使用不同键，避免账本混淆。
+
+### 4. paper 撮合设计
+
+- **成交触发**：`DataEventLoop.loop` 在策略任务之前调用 K 线观察者；
+  `PaperExchange.on_kline` 只处理 `finished=True`，按 `(symbol,timeframe,timestamp)` 去重。
+- **限价成交**：BUY `low <= price`、SELL `high >= price`；v1 全量成交，不模拟部分成交。
+- **价格与费用**：成交价 = 委托价 × (1 ± slippage)；手续费 = 成交名义 × fee_rate。
+- **持仓**：平均成本法；反向成交先平后反手；`realized_pnl` 在平仓时累加。
+- **余额**：`cash_balance = initial_balance + realized_pnl - fees_paid`；
+  v1 不含未实现盈亏、保证金、资金费率、强平。
+- **持久化**：`paper_orders` / `paper_positions` / `paper_account_state` 三张表，
+  与策略 `orders` / `grid_positions` 账本分离；重启后两边都能恢复，靠对账收敛。
+- **市价单**：策略当前只下限价单；paper 直接拒绝 `OrderType.MARKET`，避免静默假成交。
+
+### 5. 运行时改造
+
+- `StrategyRuntime` 依赖从 `exchange_factory: () -> Exchange` 改为
+  `exchange_for: (account_id) -> TradingAccountPort` + `market_provider: MarketDataProvider`；
+- `build_strategy_tasks` 按配置逐条解析账户；单账户失败只跳过该策略，不影响其他账户；
+- Timer 循环使用共享公共行情，不再借用某个账户的私有客户端；
+- `DataEventLoop.add_kline_observer` 让 paper 账户在策略之前看到完成 K 线；
+- `StrategyConfigPayload.account_id` 进入 `_IMMUTABLE_FIELDS` 与
+  `_HOT_UPDATE_IDENTITY_FIELDS`，修改需新建策略配置。
+
+### 6. 迁移与存量兼容
+
+`011_add_exchange_accounts.py`：
+
+- 建 `exchange_accounts` 表；
+- 读取 `.env` 的 `BINANCE_API_KEY_MAIN` / `BINANCE_API_SECRET_MAIN` /
+  `BINANCE_IS_TEST_MAIN`，以 `id=default` 加密播种；`IS_TEST=True` → `demo`，否则 `live`；
+- 所有存量 `strategy_configs.payload` 补 `account_id=default`；
+- 幂等；无存量配置时可跳过播种，新建账户后手工绑定。
+
+`012_add_paper_tables.py` 只建模拟盘三张表，不做数据回填。
+
+### 7. 测试策略
+
+- `SecretCipher`：加解密往返、错误主密钥失败、掩码；
+- `ExchangeAccountStore`：CRUD、名称唯一、版本冲突、密文落库、读取不含明文；
+- API：GET 不含密钥、创建/更新校验、停用被引用账户 409、连接测试状态回写；
+- 运行时：按账户解析、冲突键含账户、单账户失败隔离、存量 `default` 账户；
+- paper：多空成交/反手/手续费/滑点、K 线去重、重启恢复、与策略对账一致；
+- 前端：账户页与策略账户选择器构建通过。

@@ -1,11 +1,15 @@
 import type {
   CommandAction,
   CommandStatus,
+  ExchangeAccountStatus,
+  ExchangeAccountType,
   OrderSide,
   OrderStatus,
   PositionCloseReason,
   PositionPhase,
   PositionSide,
+  RoundCloseReason,
+  RoundStatus,
 } from "../api/types";
 
 const numberFormat = new Intl.NumberFormat("en-US", {
@@ -105,6 +109,32 @@ export const closeReasonLabel: Record<PositionCloseReason, string> = {
   orphan_reaped: "孤儿回收",
   entry_discarded: "入场单丢弃",
   abandoned: "停用抛弃",
+};
+
+export const roundStatusLabel: Record<RoundStatus, string> = {
+  running: "运行中",
+  closing: "收尾中",
+  closed: "已结束",
+};
+
+export const roundCloseReasonLabel: Record<RoundCloseReason, string> = {
+  goal_reached: "目标达成",
+  manual_close: "手动全平",
+  max_order_stop_loss: "达到上限止损",
+  external_reconciled: "外部对账清仓",
+  abandoned: "停用抛弃",
+};
+
+export const accountTypeLabel: Record<ExchangeAccountType, string> = {
+  live: "实盘 LIVE",
+  demo: "Demo 模拟",
+  paper: "内部模拟 PAPER",
+};
+
+export const accountStatusLabel: Record<ExchangeAccountStatus, string> = {
+  unvalidated: "未验证",
+  valid: "连接正常",
+  invalid: "连接失败",
 };
 
 export function orderStatusText(

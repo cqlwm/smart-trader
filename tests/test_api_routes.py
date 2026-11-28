@@ -8,10 +8,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smart_trader.api.app import create_app
-from smart_trader.model import OrderStatus, PositionCloseReason
+from smart_trader.model import (
+    OrderStatus,
+    PositionCloseReason,
+    RoundCloseReason,
+    RoundStatus,
+)
 from smart_trader.storage.command_store import CommandStore
 from smart_trader.storage.order_journal import OrderJournal
 from smart_trader.storage.reader import OrderJournalReader
+from smart_trader.storage.records import StrategyRoundRow
 from tests.api_harness import (
     AUTH_HEADERS,
     TEST_TOKEN,
@@ -213,10 +219,13 @@ def test_openapi_write_surface_is_commands_and_configs_only(client: TestClient):
         "/api/configs",
         "/api/strategies/{strategy_key}/position-acks",
         "/api/position-acks/{ack_id}/revoke",
-    }, f"POST 只允许命令提交、启停、新建配置与仓位声明, 实际: {post_paths}"
-    assert put_paths == {"/api/configs/{strategy_key}"}, (
-        f"PUT 只允许更新配置, 实际: {put_paths}"
-    )
+        "/api/exchange-accounts",
+        "/api/exchange-accounts/{account_id}/test",
+    }, f"POST 只允许命令提交、启停、配置、仓位声明与账户管理, 实际: {post_paths}"
+    assert put_paths == {
+        "/api/configs/{strategy_key}",
+        "/api/exchange-accounts/{account_id}",
+    }, f"PUT 只允许更新配置与账户, 实际: {put_paths}"
 
 
 def test_write_methods_are_rejected(client: TestClient):
@@ -255,3 +264,71 @@ def test_static_directory_serves_index(
 
     assert response.status_code == 200
     assert "console" in response.text
+
+
+def test_strategy_rounds_page_and_detail(
+    client: TestClient, journal: OrderJournal
+):
+    """轮次分页（序号倒序）与单轮详情"""
+    journal.save_round(
+        StrategyRoundRow(
+            id="RND1",
+            strategy_key="dogeusdt_long_buy_1m",
+            seq=1,
+            status=RoundStatus.CLOSED,
+            close_reason=RoundCloseReason.GOAL_REACHED,
+            realized_pnl=30.0,
+            total_pnl=30.0,
+            max_loss=10.0,
+            target_amount=20.0,
+            started_at="2026-01-01T00:00:00+00:00",
+            closed_at="2026-01-02T00:00:00+00:00",
+        )
+    )
+    journal.save_round(
+        StrategyRoundRow(
+            id="RND2",
+            strategy_key="dogeusdt_long_buy_1m",
+            seq=2,
+            status=RoundStatus.RUNNING,
+            total_pnl=5.0,
+            max_loss=2.0,
+            target_amount=10.0,
+            started_at="2026-01-02T00:00:00+00:00",
+        )
+    )
+
+    page = client.get(
+        "/api/strategies/dogeusdt_long_buy_1m/rounds?limit=10&offset=0"
+    )
+    detail = client.get("/api/rounds/RND1")
+
+    assert page.status_code == 200
+    body = page.json()
+    assert [item["id"] for item in body["items"]] == ["RND2", "RND1"]
+    assert body["total"] == 2
+    assert body["items"][0]["progress"] == 0.5, "5 / 10"
+    assert detail.status_code == 200
+    assert detail.json()["close_reason"] == "goal_reached"
+    assert detail.json()["progress"] == 1.0, "30 / 20 上限截断为 1"
+
+
+def test_round_detail_returns_404(client: TestClient):
+    response = client.get("/api/rounds/missing")
+
+    assert response.status_code == 404
+
+
+def test_position_view_exposes_round_id(
+    client: TestClient, journal: OrderJournal
+):
+    seed_position(
+        journal,
+        make_position("POS1", round_id="RND1"),
+        [make_order("buy1", "POS1")],
+    )
+
+    response = client.get("/api/positions")
+
+    assert response.status_code == 200
+    assert response.json()[0]["round_id"] == "RND1"

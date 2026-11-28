@@ -5,6 +5,7 @@ import {
   useConfigDefaults,
   useConfigs,
   useCreateConfig,
+  useExchangeAccounts,
   useStrategies,
 } from "../api/hooks";
 import type {
@@ -36,6 +37,7 @@ export function StrategiesPage() {
   const configs = useConfigs();
   const strategies = useStrategies();
   const defaults = useConfigDefaults(true);
+  const accounts = useExchangeAccounts();
   const createConfig = useCreateConfig();
 
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -45,6 +47,9 @@ export function StrategiesPage() {
   const rows = configs.data ?? [];
   const summaries = new Map<string, StrategySummaryView>(
     (strategies.data ?? []).map((item) => [item.strategy_key, item]),
+  );
+  const accountsById = new Map(
+    (accounts.data ?? []).map((account) => [account.id, account]),
   );
 
   function patch<K extends keyof Draft>(key: K, value: Draft[K]) {
@@ -61,10 +66,15 @@ export function StrategiesPage() {
       return;
     }
     setFormError(null);
+    const draft = draftFromPayload(base, "", true);
+    const firstEnabled = accounts.data?.find((account) => account.enabled);
+    if (firstEnabled) {
+      draft.account_id = firstEnabled.id;
+    }
     setEditor({
       mode: "create",
       version: 0,
-      draft: draftFromPayload(base, "", true),
+      draft,
     });
   }
 
@@ -131,6 +141,7 @@ export function StrategiesPage() {
       {editor ? (
         <ConfigEditor
           editor={editor}
+          accounts={accounts.data ?? []}
           formError={formError}
           saving={createConfig.isPending}
           onPatch={patch}
@@ -177,6 +188,7 @@ export function StrategiesPage() {
                 <thead>
                   <tr>
                     <th>策略键 / STRATEGY KEY</th>
+                    <th>账户 / ACCOUNT</th>
                     <th>交易对 / 周期</th>
                     <th>数据源</th>
                     <th>方向</th>
@@ -205,6 +217,18 @@ export function StrategiesPage() {
                           >
                             {config.strategy_key}
                           </Link>
+                        </td>
+                        <td>
+                          <div className="cell-stack">
+                            <span className="mono">
+                              {accountsById.get(config.payload.account_id)
+                                ?.name ?? config.payload.account_id}
+                            </span>
+                            <span className="cell-sub mono">
+                              {accountsById.get(config.payload.account_id)
+                                ?.account_type ?? "—"}
+                            </span>
+                          </div>
                         </td>
                         <td>
                           <div className="cell-stack">

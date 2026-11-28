@@ -29,6 +29,7 @@ from smart_trader.strategy.exit_policy import (
     ForceExitPolicy,
     LayeredReducePolicy,
     RestingTakeProfitPolicy,
+    RoundExitPolicy,
     SignalExitPolicy,
     StopLossPolicy,
 )
@@ -101,6 +102,42 @@ def test_force_exit_policy_evaluates_trigger_on_every_call():
     assert policy.evaluate(position, ExitContext(close=0.0)).should_exit is True, (
         "触发状态变化后应立即生效"
     )
+
+
+# ---- RoundExitPolicy ----
+
+
+def test_round_exit_policy_forces_all_holding_positions_when_closing():
+    """轮次 closing 时全部持仓强制离场"""
+    policy = RoundExitPolicy(lambda: True)
+    position = _holding()
+
+    decision = policy.evaluate(position, ExitContext(close=0.6))
+
+    assert decision.should_exit is True
+    assert decision.force is True
+
+
+def test_round_exit_policy_skips_when_round_running():
+    """轮次 running 时不影响任何仓位"""
+    policy = RoundExitPolicy(lambda: False)
+    position = _holding()
+
+    decision = policy.evaluate(position, ExitContext(close=0.6))
+
+    assert decision.should_exit is False
+    assert decision.force is False
+
+
+def test_round_exit_policy_skips_empty_position_without_live_orders():
+    """零敞口且无存活订单的空仓位不产生无单可下的强制离场"""
+    policy = RoundExitPolicy(lambda: True)
+    position = _position()
+
+    decision = policy.evaluate(position, ExitContext(close=0.6))
+
+    assert decision.should_exit is False
+    assert decision.force is False
 
 
 # ---- StopLossPolicy ----

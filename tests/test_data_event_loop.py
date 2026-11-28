@@ -151,3 +151,46 @@ class TestParseWsMessage:
         message = json.dumps({"stream": "dogeusdt@kline_1m", "data": {}})
 
         assert parse_ws_message(message) is None
+
+
+def test_kline_observer_runs_and_failure_does_not_block_tasks(
+    caplog: pytest.LogCaptureFixture,
+):
+    """观察者(模拟盘撮合)失败不得阻断策略任务"""
+    task = RecordingTask("healthy")
+    loop = build_loop(task)
+    seen: list[Kline] = []
+
+    def observer(kline: Kline) -> None:
+        seen.append(kline)
+
+    def failing_observer(kline: Kline) -> None:
+        raise RuntimeError("撮合失败")
+
+    loop.add_kline_observer(observer)
+    loop.add_kline_observer(failing_observer)
+    kline = make_kline()
+
+    with caplog.at_level(logging.ERROR):
+        loop.loop(kline)
+        drain(loop)
+
+    assert seen == [kline], "观察者应收到同一根 K 线"
+    assert task.received == [kline], "观察者失败不得阻断任务"
+    assert "K线观察者执行失败" in caplog.text
+
+
+def test_kline_observer_is_not_registered_twice():
+    """同一观察者重复注册只执行一次"""
+    loop = build_loop()
+    calls: list[Kline] = []
+
+    def observer(kline: Kline) -> None:
+        calls.append(kline)
+
+    loop.add_kline_observer(observer)
+    loop.add_kline_observer(observer)
+    loop.loop(make_kline())
+    drain(loop)
+
+    assert len(calls) == 1

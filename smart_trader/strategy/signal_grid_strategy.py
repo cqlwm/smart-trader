@@ -26,6 +26,7 @@ from smart_trader.model import (
     PlaceOrderBehavior,
     PositionCloseReason,
     PositionLimit,
+    RoundCloseReason,
     SignalKind,
     StrategyRuntime,
     timeframe_seconds,
@@ -46,6 +47,7 @@ from smart_trader.strategy.entry_gate import (
     MaxOrderStopLossGate,
     MaxPositionsGate,
     PriceRangeGate,
+    RoundStateGate,
     SignalTriggerGate,
     TrendSpacingGate,
 )
@@ -58,6 +60,7 @@ from smart_trader.strategy.exit_policy import (
     ForceExitPolicy,
     LayeredReducePolicy,
     RestingTakeProfitPolicy,
+    RoundExitPolicy,
     SignalExitPolicy,
     StopLossPolicy,
 )
@@ -67,6 +70,7 @@ from smart_trader.strategy.inverted_signal import InvertedSignal
 from smart_trader.strategy.missed_exit_compensation import MissedExitCompensator
 from smart_trader.strategy.position_lifecycle import PositionLifecycle
 from smart_trader.strategy.position_reconciler import PositionReconciler
+from smart_trader.strategy.round_manager import RoundManager
 from smart_trader.strategy.signal import Signal
 from smart_trader.strategy.signal_grid_config import (
     CloseOutcome,
@@ -85,6 +89,7 @@ logger = log.getLogger(__name__)
 # 热更新允许改参数, 但不允许改身份: 这些字段与账本归属 / 交易所订阅 / 持仓方向绑定
 _HOT_UPDATE_IDENTITY_FIELDS = (
     "strategy_key",
+    "account_id",
     "symbol",
     "timeframe",
     "position_side",
@@ -134,6 +139,14 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             position.id: position
             for position in load_positions(journal, config.strategy_key)
         }
+        self._rounds = RoundManager(
+            journal=journal,
+            strategy_key=config.strategy_key,
+            config=lambda: self.config,
+            positions=lambda: self.positions,
+        )
+        # 存量活跃仓位收编进当前轮次（升级前已实现盈亏进入基线）
+        self._rounds.adopt(self.positions)
 
         self._gateway = GridOrderGateway(
             config=config,
@@ -158,6 +171,8 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             symbol_info=lambda: self.market.symbol_info(self.config.symbol),
         )
         self._apply_position_reconcile()
+        # 启动对账可能已清空仍处于 closing 的轮次
+        self._settle_round_if_closed_out()
 
         # 规则装配: 策略只做接线, 判定全在闸门/策略链内
         self._limit = PositionLimit(
@@ -214,6 +229,7 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
                 PriceRangeGate(self.config.lowest_price, self.config.highest_price),
                 self._build_spacing_gate(),
                 MaxOrderStopLossGate(self._limit),
+                RoundStateGate(lambda: self._rounds.is_closing()),
             ]
         )
 
@@ -275,6 +291,9 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
                 or self.close_position
             ),
             StopLossPolicy(),
+            # 轮次收尾: 目标达成 / 手动全平 / 上限止损 / 外部清仓后,
+            # 对全部有敞口仓位强制离场
+            RoundExitPolicy(lambda: self._rounds.is_closing()),
         ]
         if self.config.fixed_rate_take_profit:
             policies.append(FixedTakeProfitPolicy())
@@ -370,6 +389,7 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             position_side=self.config.position_side,
             timeframe=self.config.timeframe,
             is_running=self.is_running,
+            account_id=self.config.account_id,
             reconcile=reconcile,
         )
 
@@ -403,14 +423,16 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
         """
         with self._callback_lock:
             positions = self.positions
-            if not positions:
-                return 0
-            self._archive(positions, PositionCloseReason.ABANDONED)
-        logger.warning(
-            "策略已抛弃本地仓位: %s, 仓位 %s 个; 交易所持仓/挂单未处理",
-            self.config.strategy_key,
-            len(positions),
-        )
+            if positions:
+                self._archive(positions, PositionCloseReason.ABANDONED)
+            # 抛弃是管理终点: 结束当前轮次且不创建下一轮
+            self._rounds.close_now(RoundCloseReason.ABANDONED, create_next=False)
+        if positions:
+            logger.warning(
+                "策略已抛弃本地仓位: %s, 仓位 %s 个; 交易所持仓/挂单未处理",
+                self.config.strategy_key,
+                len(positions),
+            )
         return len(positions)
 
     def cancel_pending_entries(self) -> tuple[int, int]:
@@ -431,6 +453,8 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
                 ):
                     archived.append(position)
             self._archive(archived, PositionCloseReason.ENTRY_DISCARDED)
+            # 若轮次已在收尾, 撤单可能正好清掉最后敞口
+            self._settle_round_if_closed_out()
             logger.info(
                 "撤销入场挂单: 涉及仓位 %s, 归档 %s",
                 affected,
@@ -535,6 +559,7 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             trailing_stop_rate=trailing_stop_rate,
             trailing_stop_activation_rate=trailing_activation_rate,
             trailing_stop_price=trailing_stop_price,
+            round_id=self._rounds.current_round_id,
         )
 
         if quantity == 0:
@@ -602,6 +627,12 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
         ctx = self._exit_context()
         # 上限止损是仓位外部强制; 手动全平是用户主动行为 —— 两个独立触发源
         stop_loss_reached = self._limit.stop_loss_triggered(len(self.positions))
+        # 轮次结束事件先锁存, 本轮 K 线即由 RoundExitPolicy 驱动全平;
+        # 已有结束原因（如目标达成）时保留首个原因
+        if self.close_position:
+            self._rounds.request_close(RoundCloseReason.MANUAL_CLOSE)
+        if stop_loss_reached:
+            self._rounds.request_close(RoundCloseReason.MAX_ORDER_STOP_LOSS)
 
         outcome = CloseOutcome()
         for position in self.positions:
@@ -758,6 +789,35 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
         for position in positions:
             self.journal.close_position(position.id, reason)
         self.remove_positions(positions)
+        # 归档后累加轮次已实现盈亏; 必须发生在移出活跃集合之后,
+        # 保证同一仓位不会被"活跃快照 + 归档累加器"重复统计
+        self._rounds.on_positions_archived(positions)
+
+    def _has_open_exposure(self) -> bool:
+        """是否仍有可交易敞口或在途订单"""
+        return any(
+            position.quantity > 0 or position.has_live_orders
+            for position in self.positions
+        )
+
+    def _settle_round_if_closed_out(self) -> None:
+        """轮次收尾且敞口清零时结束本轮并开启下一轮
+
+        closing 期间禁止开仓, 因此剩余的零敞口空仓位可以立即归档,
+        不必等待 10 分钟孤儿超时; 否则旧轮空仓位会占用下一轮的仓位上限。
+        """
+        if not self._rounds.is_closing():
+            return
+        if self._has_open_exposure():
+            return
+        empty = [
+            position
+            for position in self.positions
+            if position.quantity <= 0 and not position.has_live_orders
+        ]
+        if empty:
+            self._archive(empty, PositionCloseReason.ORPHAN_REAPED)
+        self._rounds.complete_close(create_next=True)
 
     def _apply_position_reconcile(self) -> list[GridPosition]:
         """执行持仓对账并消费结果: 归档外部全平仓位, 记录部分平仓扣减量"""
@@ -768,6 +828,10 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
         for position in result.archived:
             self._archive([position], PositionCloseReason.EXTERNAL_RECONCILED)
         self._external_reductions = result.adjustments
+        # 外部对账直接清掉全部敞口时, 本轮以 external_reconciled 结束;
+        # 若轮次已因其他事件处于 closing, request_close 保留首个原因
+        if result.archived and not self._has_open_exposure():
+            self._rounds.request_close(RoundCloseReason.EXTERNAL_RECONCILED)
         return result.archived
 
     def _compensate_missed_exit_signals(self) -> bool:
@@ -889,6 +953,9 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             for position in self._apply_position_reconcile()
         )
 
+        # 轮次账务: 在出手决策前刷新本轮盈亏/R/目标; 暂停时只记账不触发目标
+        self._rounds.observe(latest_kline.close, running=self.is_running)
+
         # 平仓优先于开仓: 本根K线一旦产生平仓动作, 就不再开仓
         # (check_close_position 可能因止损暂停把 is_running 置为 False, 需重新判断)
         # 手动全平 / kill switch 在暂停状态下也必须执行: 边沿标志 close_position
@@ -918,6 +985,9 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
 
         for position, reason in archives:
             self._archive([position], reason)
+
+        # 轮次收尾: 敞口清零后结束本轮并创建下一轮（closing 期间已禁止开仓）
+        self._settle_round_if_closed_out()
 
         # 水位最后写: 本根K线的决策全部完成（或无需动作）后才算已处理
         self.journal.save_kline_watermark(

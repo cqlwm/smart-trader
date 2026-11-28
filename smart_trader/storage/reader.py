@@ -10,7 +10,11 @@ from pathlib import Path
 from smart_trader.model import OrderStatus
 from smart_trader.storage import queries
 from smart_trader.storage.engine import create_engine_for_path, require_current_schema
-from smart_trader.storage.records import GridPositionRow, OrderRecord
+from smart_trader.storage.records import (
+    GridPositionRow,
+    OrderRecord,
+    StrategyRoundRow,
+)
 
 
 class OrderJournalReader:
@@ -114,3 +118,38 @@ class OrderJournalReader:
         """账本中出现过的全部策略键"""
         with self._engine.connect() as conn:
             return queries.select_strategy_keys(conn)
+
+    def load_positions_for_round(
+        self, round_id: str, *, include_closed: bool = True
+    ) -> list[GridPositionRow]:
+        """某轮次的仓位行（默认含已归档）"""
+        with self._engine.connect() as conn:
+            return queries.select_positions_by_round(
+                conn, round_id=round_id, include_closed=include_closed
+            )
+
+    def load_round(self, round_id: str) -> StrategyRoundRow | None:
+        """按轮次号加载"""
+        with self._engine.connect() as conn:
+            return queries.select_round(conn, round_id)
+
+    def load_rounds(
+        self,
+        *,
+        strategy_key: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[StrategyRoundRow]:
+        """轮次分页（序号倒序）"""
+        with self._engine.connect() as conn:
+            return queries.select_rounds(
+                conn,
+                strategy_key=strategy_key,
+                limit=limit,
+                offset=offset,
+            )
+
+    def count_rounds(self, *, strategy_key: str | None = None) -> int:
+        """轮次总数（与 load_rounds 同口径）"""
+        with self._engine.connect() as conn:
+            return queries.count_rounds(conn, strategy_key=strategy_key)

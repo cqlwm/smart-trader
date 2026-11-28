@@ -47,7 +47,12 @@ timeframe 是普通字符串（如 `"1m"` / `"1h"` / `"1d"`），不设枚举（
 | `PlaceOrderBehavior` | `NORMAL` / `CHASER`(追单并等成交) / `CHASER_OPEN`(追单只挂单) |
 | `SignalDirection` | `LONG` / `SHORT` / `NEUTRAL`（行情方向，纯行情事实） |
 | `SignalKind` | `TRIGGER`（无方向倾向）/ `DIRECTIONAL`（有方向倾向） |
-| `PositionCloseReason` | `EXIT_SETTLED`（出场成交正常归档）/ `EXTERNAL_RECONCILED`（对账发现交易所已无对应持仓，内部关闭）/ `ORPHAN_REAPED`（空仓位超时回收）/ `ENTRY_DISCARDED`（未成交入场单丢弃后归档） |
+| `PositionCloseReason` | `EXIT_SETTLED`（出场成交正常归档）/ `EXTERNAL_RECONCILED`（对账发现交易所已无对应持仓，内部关闭）/ `ORPHAN_REAPED`（空仓位超时回收）/ `ENTRY_DISCARDED`（未成交入场单丢弃后归档）/ `ABANDONED`（停用抛弃） |
+| `RoundStatus` | `RUNNING` / `CLOSING` / `CLOSED`（策略执行轮次状态） |
+| `RoundCloseReason` | `GOAL_REACHED` / `MANUAL_CLOSE` / `MAX_ORDER_STOP_LOSS` / `EXTERNAL_RECONCILED` / `ABANDONED`（轮次结束原因） |
+| `ExchangeName` | `BINANCE`（交易所适配器标识；当前仅 Binance） |
+| `ExchangeAccountType` | `LIVE` / `DEMO` / `PAPER`（实盘 / 币安 Demo / 内部模拟盘） |
+| `ExchangeAccountStatus` | `UNVALIDATED` / `VALID` / `INVALID`（连接测试结果，仅展示） |
 | `ErrorCode` | `exceptions.py`，见第五节 |
 
 ## 三、订单字段
@@ -172,6 +177,7 @@ timeframe 是普通字符串（如 `"1m"` / `"1h"` / `"1d"`），不设枚举（
 | `enable_trailing_stop` / `trailing_stop_rate` / `trailing_stop_activation_rate` / `trailing_stop_price` | 跟踪止损参数与运行时状态（`trailing_stop_price` 只归属跟踪止损：开仓时以 `收盘价 × (1 ∓ stop_loss_rate)` 播种为 ratchet 下限，每根 K 线只向上抬升，不可派生，必须落库；**固定止损不读此字段**） |
 | `active` | 1 = 未到终态；0 = 已归档。**唯一物化的状态标记**，其余相位派生 |
 | `closed_reason` | 归档原因（`PositionCloseReason`，TEXT 可空）：活跃仓位为 `NULL`，归档时与 `active=0` 同语句写入；`NULL` 的归档行 = 历史归档（该列引入前），仅作审计展示、不参与逻辑判定。同一根 K 线多个归档来源命中时**先收集的原因优先**：孤儿回收跳过已被出场结算/对账收集的仓位，避免覆盖真实出场原因 |
+| `round_id` | 归属执行轮次（`strategy_rounds.id`，TEXT 可空）：新仓位建仓时写入当前轮次；存量活跃仓位在策略启动时被当前轮次收编；轮次账务只统计同 `round_id` 的仓位（含已归档） |
 | `created_at` / `updated_at` | 时间戳 |
 
 ### 订单表 `orders`
@@ -399,7 +405,9 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 | 视图 | 来源 | 说明 |
 | --- | --- | --- |
 | `OrderView` | `OrderRecord` + 所属仓位的 `position_side` | `role` 由 `entry_side` / `exit_side` 派生；`unconfirmed = status is None`（WAL） |
-| `PositionView` | `GridPosition` | `phase`、`quantity`、`price`、`realized_pnl` 直接取计算属性；`stop_loss_price` / `take_profit_price` 由均价与费率派生 |
+| `PositionView` | `GridPosition` | `phase`、`quantity`、`price`、`realized_pnl` 直接取计算属性；`stop_loss_price` / `take_profit_price` 由均价与费率派生；`round_id` 为所属执行轮次 |
+| `RoundView` | `StrategyRoundRow` | 轮次号、状态、结束原因、已实现/浮动/累计盈亏、最大浮亏 R、目标金额、进度、起止时间 |
+| `RoundPage` | `strategy_rounds` 分页 | `items/total/limit/offset`；按 `seq` 倒序，当前轮在最前 |
 | `PositionDetailView` | `PositionView` + 关联订单 | 详情页使用 |
 | `PositionPage` | 归档仓位分页 | `items/total/limit/offset`；仅归档（`active=0`），按 `updated_at` 倒序，订单只为当前页仓位加载 |
 | `StrategySummaryView` | 同 `strategy_key` 的仓位 + 订单聚合 + 运行态心跳 | 活跃/归档仓位数、已实现盈亏、挂单数、未确认数、最后更新时间；`timeframe` / `alive` / `running` / `heartbeat_at` / `reconcile` 来自心跳文件（账本不含 timeframe 与运行态） |
@@ -524,6 +532,7 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 
 `StrategyConfigPayload`（`strategy/config_payload.py`）是**纯参数模型**，不含 `strategy_key`：
 
+- 账户：`account_id`（默认 `default`），指向 `exchange_accounts.id`；创建后不可修改；
 - 身份 / 数据源：`symbol`（ccxt 形式，规范化为 `BASE/QUOTE`）、`timeframe`、
   `data_source`（`ws` / `timer`，默认 `ws`）；
 - 信号：`signal_type`（`alpha_trend` / `alpha_trend_inverse` / `none`）、`atr_multiple`、`period`、`signal_kind`；
@@ -537,6 +546,10 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
   `enable_order_stop_loss`、`order_stop_loss_rate`、`enable_max_order_stop_loss`、
   `paused_after_stop_loss`、`enable_trailing_stop`、`trailing_stop_rate`、
   `trailing_stop_activation_profit_rate`；
+- 轮次止盈（仅 `entry_mode=trend`）：`enable_round_take_profit`（默认 False）、
+  `round_profit_target_ratio`（默认 2.0，`> 0`）、`round_min_profit_amount`
+  （默认 10.0，`>= 0`，计价币金额）；`enable_round_take_profit=True` 且
+  `entry_mode=grid` 时配置校验直接拒绝；
 - 执行：`place_order_behavior`。
 - 校验：`order_stop_loss_rate >= 0`（停用止损时 UI 用 0 占位仍可保存）；
   负值会把止损放到错误方向，API 直接 422。
@@ -585,3 +598,153 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 重建闸门 / 离场链，保留仓位、订单与信号状态。`symbol` / `timeframe` /
 `position_side` / `master_side` / `data_source` **创建后不可修改**（API 409）；
 停用/启用由生命周期流程处理，不再要求重启。
+
+## 十三、策略执行轮次（`strategy_rounds` 表）
+
+轮次是策略之上的**账务与目标单元**，不改变逻辑仓位与订单的既有语义。
+每个 `strategy_key` 同时最多一个未结束轮次；新仓位在建仓时写入当前 `round_id`。
+
+### 1. 表结构
+
+| 列 | 说明 |
+| --- | --- |
+| `id` | TEXT PK，轮次号（`RND` + 随机串） |
+| `strategy_key` | 归属策略（索引） |
+| `seq` | 策略内轮次序号，从 1 递增；唯一用于展示与排序 |
+| `status` | `running` / `closing` / `closed`（`RoundStatus`） |
+| `close_reason` | 结束原因（`RoundCloseReason`）：`goal_reached` / `manual_close` / `max_order_stop_loss` / `external_reconciled` / `abandoned`；运行中为 `NULL` |
+| `realized_baseline` | 建轮时已收编仓位的已实现盈亏基线；轮次已实现盈亏 = 全部归属仓位已实现盈亏 − 基线 |
+| `max_loss` | 本轮最大浮亏 R（正数，只增不减）：`max(0, -min(本轮累计盈亏))` |
+| `realized_pnl` / `unrealized_pnl` / `total_pnl` | 最近一根完成 K 线的轮次盈亏快照（策略进程每根完成 K 线刷新） |
+| `target_amount` | 当前目标金额 = `max(ratio × R, min_profit)`；未启用轮次止盈时为 0 |
+| `started_at` | 轮次开始时间（UTC） |
+| `triggered_at` | 进入 `closing` 的时间（UTC，可空） |
+| `closed_at` | 轮次结束时间（UTC，可空） |
+| `updated_at` | 最近快照时间（UTC） |
+
+### 2. 轮次盈亏口径
+
+- `round_realized = Σ realized_pnl(本轮全部仓位, 含已归档) − realized_baseline`
+- `round_unrealized = Σ (close − 仓位均价) × 持仓量 × 方向符号`
+  （多头 +1 / 空头 −1；仅 `quantity > 0` 的活跃仓位）
+- `round_total = round_realized + round_unrealized`
+- `R = max(0, -min(round_total))`，在轮次内按完成 K 线采样并**棘轮抬升**；
+  单层止损产生的已实现亏损通过 `round_realized` 计入 R。
+- 目标：`target = max(round_profit_target_ratio × R, round_min_profit_amount)`；
+  仅当 `enable_round_take_profit=True` 且 `entry_mode=trend` 时参与触发，否则目标金额为 0。
+- 触发条件：`status == running`、目标金额 > 0、`round_total >= target`。
+- 进入 `closing` 时目标金额**冻结**为触发值；R 仍随收尾期新低更新，用于最终统计。
+- 手续费不计入轮次盈亏（与 `GridPosition.realized_pnl` 一致）。
+
+### 3. 状态机
+
+| 状态 | 含义 | 可否开新仓 |
+| --- | --- | --- |
+| `running` | 正常统计与交易 | 是（仍需通过入场闸门） |
+| `closing` | 已触发结束事件，等待敞口清零 | **否** |
+| `closed` | 本轮已结算 | 不适用（新轮已创建或策略已抛弃） |
+
+结束事件：
+
+| 事件 | 结束原因 | 行为 |
+| --- | --- | --- |
+| 本轮累计盈亏达到目标 | `goal_reached` | 锁存 `closing`；撤销未成交入场单；全部仓位走现有 force 限价路径 |
+| 手动全平 / kill switch / 停用 close_all | `manual_close` | 同上（沿用现有 `close_position` 边沿标志） |
+| 达到最大层数止损 | `max_order_stop_loss` | 同上；按配置暂停策略 |
+| 外部对账导致清仓 | `external_reconciled` | 仓位已被对账归档，无敞口时直接结束 |
+| 停用抛弃 | `abandoned` | 本地归档全部仓位，结束本轮且不创建下一轮 |
+
+清零判定：所有仓位 `quantity <= 0` 且无存活订单。轮次结束前，剩余的
+零敞口空仓位按 `orphan_reaped` 立即归档（不等待 10 分钟孤儿超时），
+避免旧轮空仓位计入下一轮仓位上限。轮次结束后立即创建下一轮（`abandoned` 除外），
+新轮从零基线、零盈亏开始，仓位在后续 K 线重新走入场闸门。
+`abandoned` 不创建下一轮；若策略不重启进程就被重新启用，`RoundManager`
+在下一根完成 K 线或首次建仓时**懒创建**新轮，避免新仓位写入已关闭轮次。
+
+### 4. 与单层规则的关系
+
+单层固定止盈、信号止盈、信号止损、单笔止损、跟踪止损、上限止损全部保留。
+它们产生的已实现盈亏通过 `round_realized` 计入轮次；轮次目标是**额外的一层**
+强制离场触发源，不替代单层规则。已实现盈亏的正负都会影响 `round_total`，
+但只有低于 0 的部分会抬高 R。
+
+### 5. 启动恢复与存量仓位
+
+- 策略启动时加载 `status != closed` 的当前轮次；缺失则创建新轮。
+- 当前轮次若是 `closing`，继续按轮次离场路径收尾；若已无敞口则直接结束并开新轮。
+- 存量活跃仓位 `round_id` 为空或不属于当前轮时，被当前轮**收编**：
+  写入 `round_id`，并把其已有 `realized_pnl` 累加进 `realized_baseline`，
+  保证升级前已实现盈亏不重复计入本轮。
+- 已归档仓位通过 `round_id` 归属到历史轮次；`realized_baseline` 在重启后
+  从轮次行恢复，已归档仓位的已实现盈亏重新从账本汇总。
+
+### 6. API 视图
+
+- `GET /api/strategies/{strategy_key}/rounds?limit=&offset=`：轮次分页（`seq` 倒序）。
+- `GET /api/rounds/{round_id}`：单个轮次。
+- `RoundView` 的 `progress = clamp(total_pnl / target_amount, 0, 1)`；
+  `target_amount <= 0` 时 `progress = null`，前端显示“轮次目标未启用”。
+
+## 十四、交易所账户（P5，`exchange_accounts` 表）
+
+账户是**执行目标的一等实体**：策略不再隐式使用进程级 `.env` 凭据，而是通过
+`StrategyConfigPayload.account_id` 绑定一个账户。`strategy_key` 仍是账本命名空间；
+同一策略逻辑跑在不同账户上必须使用不同 `strategy_key`。
+
+### 1. 账户表
+
+| 列 | 说明 |
+| --- | --- |
+| `id` | TEXT PK；`.env` 迁移账户固定为 `default`，新建账户为 `ACC` + 随机串 |
+| `name` | 展示名，唯一 |
+| `exchange` | `ExchangeName`（当前仅 `binance`） |
+| `account_type` | `live` / `demo` / `paper`；创建后不可修改 |
+| `api_key_encrypted` / `api_secret_encrypted` | Fernet 密文；paper 账户为空 |
+| `api_key_hint` | 掩码展示（如 `abcd****wxyz`），不存明文 |
+| `enabled` | 1 = 可用于策略；停用不删除行 |
+| `status` | `unvalidated` / `valid` / `invalid`（连接测试结果） |
+| `last_validated_at` / `validation_error` | 最近测试时间与失败原因 |
+| `paper_initial_balance` / `paper_fee_rate` / `paper_slippage_rate` | paper 账户参数 |
+| `version` | 乐观锁版本，更新时校验 |
+| `created_by` / `updated_by` / `created_at` / `updated_at` | 审计字段 |
+
+**密钥安全**：密钥只在写入时以明文进入服务端，立即加密落库；所有读取接口只返回
+`api_key_hint`；运行期解密只发生在构建交易所客户端时；日志禁止输出任何密钥片段。
+主密钥来自 `SMART_TRADER_SECRET_KEY`，缺失时 live/demo 账户不可创建/构建，paper 不受影响。
+
+### 2. 策略绑定
+
+- `StrategyConfigPayload.account_id` 默认 `default`；创建后不可修改（API 422/409，
+  运行时要求重启）。
+- 创建/更新策略时必须存在且启用的账户；`default` 账户由迁移脚本从 `.env` 播种。
+- 交易所仓位冲突键由 `(symbol, position_side)` 变为
+  `(account_id, symbol, position_side)`：不同账户可并行同一交易对同一方向。
+- 账户被任一策略配置引用时**禁止停用**；改名/换密钥允许，但需重启 `run.py` 生效。
+
+### 3. 内部模拟盘（paper）持久化表
+
+| 表 | 说明 |
+| --- | --- |
+| `paper_account_state` | `account_id` PK；`initial_balance` / `cash_balance` / `realized_pnl` / `fees_paid` / `updated_at` |
+| `paper_orders` | `(account_id, custom_id)` PK；方向/委托价量/成交价量/状态；独立于策略 `orders` 账本 |
+| `paper_positions` | `(account_id, symbol)` PK；净持仓方向/数量/均价/已实现盈亏 |
+
+`cash_balance = initial_balance + realized_pnl - fees_paid`（v1 不含未实现盈亏、保证金与强平）。
+
+### 4. paper 成交口径（v1）
+
+- 真实公共 K 线驱动；只处理 `finished=True` 的 K 线，并按
+  `(symbol, timeframe, timestamp)` 去重（WS / Timer 双循环可能重复投递）。
+- 限价买单：`kline.low <= price` 即成交；限价卖单：`kline.high >= price` 即成交。
+- 全部成交，不模拟部分成交；成交价为委托价按 `paper_slippage_rate` 向不利方向调整。
+- 手续费 = 成交名义价值 × `paper_fee_rate`；从 `fees_paid` 扣除。
+- 净持仓按平均成本法更新；平仓实现盈亏计入 `realized_pnl`；反向成交可先平后反手。
+- 不模拟保证金、资金费率、强平、盘口深度；市价单拒绝（策略当前只下限价单）。
+
+### 5. API 视图
+
+- `GET /api/exchange-accounts` / `GET /api/exchange-accounts/{id}`：只返回元数据与掩码；
+- `POST /api/exchange-accounts` / `PUT /api/exchange-accounts/{id}`：写密钥（留空表示不修改）；
+- `POST /api/exchange-accounts/{id}/test`：live/demo 调 `balance("USDT")` 验证并回写状态；
+  paper 直接返回 valid；
+- 无删除接口：停用代替删除，保留审计与策略引用。

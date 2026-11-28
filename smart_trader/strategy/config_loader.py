@@ -11,9 +11,9 @@
 配置与账本查看能力; 是否告警由调用方（`StrategyRuntime`）决定。
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
-from smart_trader.exchange.ports import Exchange
+from smart_trader.exchange.ports import MarketDataPort, TradingAccountPort
 from smart_trader.model import DataSource, StrategyLifecycle
 from smart_trader.storage.order_journal import OrderJournal
 from smart_trader.storage.records import StrategyConfigRecord
@@ -33,17 +33,19 @@ def build_strategy_tasks(
     records: Iterable[StrategyConfigRecord],
     *,
     data_source: DataSource,
-    exchange: Exchange,
+    exchange_for: Callable[[str], TradingAccountPort],
+    market: MarketDataPort,
     journal: OrderJournal,
 ) -> list[StrategyTask]:
     """把启用且数据源匹配的配置行装配为 StrategyTask 列表
 
     @param records 配置行（顺序即加载顺序, 便于复现）
     @param data_source 要装配的数据源类型
-    @param exchange 交易 / 行情 / 账户端口
+    @param exchange_for 按 account_id 解析交易/账户端口
+    @param market 公共行情（与账户解耦; 所有策略共享）
     @param journal 账本（策略据此恢复活跃仓位）
     @return 匹配 data_source 的启用策略任务; 没有匹配项时为空列表
-    @raise ValueError 载荷非法
+    @raise ValueError 载荷非法 / 账户解析失败
     """
     tasks: list[StrategyTask] = []
     for record in records:
@@ -58,10 +60,11 @@ def build_strategy_tasks(
         if payload.data_source is not data_source:
             continue
         config = payload.to_strategy_config(record.strategy_key)
+        exchange = exchange_for(payload.account_id)
         strategy = SignalGridStrategy(
             config,
             trading=exchange,
-            market=exchange,
+            market=market,
             journal=journal,
             account=exchange,
         )

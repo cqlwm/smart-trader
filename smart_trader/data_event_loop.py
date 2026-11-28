@@ -102,17 +102,30 @@ class DataEventLoop:
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=5)
         self.running: bool = False
         self._tasks_lock = threading.Lock()
+        self._kline_observers: list[Callable[[Kline], None]] = []
 
     def add_task(self, task: Task):
         with self._tasks_lock:
             self.tasks.append(task)
 
+    def add_kline_observer(self, observer: Callable[[Kline], None]) -> None:
+        """注册完成 K 线观察者（如模拟盘撮合）; 在策略任务之前执行"""
+        with self._tasks_lock:
+            if observer not in self._kline_observers:
+                self._kline_observers.append(observer)
+
     def loop(self, kline: Kline):
         if not self.running:
             return
-        # 快照迭代: 热新增任务可能来自配置监督线程
         with self._tasks_lock:
+            observers = list(self._kline_observers)
             tasks = list(self.tasks)
+        # 观察者先看到 K 线: 模拟盘先成交, 策略随后查询到最新事实
+        for observer in observers:
+            try:
+                observer(kline)
+            except Exception:
+                logger.exception("K线观察者执行失败")
         for task in tasks:
             self.executor.submit(task.safe_run, kline)
 

@@ -39,6 +39,7 @@ class GridPosition(BaseModel):
     trailing_stop_price: float | None = None
     active: bool = True
     closed_reason: PositionCloseReason | None = None
+    round_id: str | None = None
     created_at: str = ""
     updated_at: str = ""
     orders: list[OrderRecord] = []
@@ -236,6 +237,7 @@ class GridPosition(BaseModel):
             trailing_stop_price=self.trailing_stop_price,
             active=self.active,
             closed_reason=self.closed_reason,
+            round_id=self.round_id,
             created_at=self.created_at,
             updated_at=self.updated_at,
         )
@@ -261,6 +263,7 @@ class GridPosition(BaseModel):
             trailing_stop_price=row.trailing_stop_price,
             active=row.active,
             closed_reason=row.closed_reason,
+            round_id=row.round_id,
             created_at=row.created_at,
             updated_at=row.updated_at,
             orders=list(orders),
@@ -287,3 +290,13 @@ def load_all_positions(
 ) -> list[GridPosition]:
     """从账本还原某策略的全部逻辑仓位（含已归档, 含关联订单）"""
     return _restore(journal, journal.load_all_positions(strategy_key))
+
+
+def load_round_positions(
+    journal: OrderJournal, round_id: str, *, include_closed: bool = True
+) -> list[GridPosition]:
+    """从账本还原某轮次的全部逻辑仓位（默认含已归档, 含关联订单）"""
+    return _restore(
+        journal,
+        journal.load_positions_for_round(round_id, include_closed=include_closed),
+    )

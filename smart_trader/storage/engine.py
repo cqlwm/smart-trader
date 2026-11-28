@@ -59,3 +59,15 @@ def require_current_schema(conn: Connection) -> None:
             f"请在 sqlite3 中执行: {statements}"
             f"（或执行 scripts/migrations/ 下对应编号脚本）"
         )
+
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table'")
+        )
+    }
+    if "strategy_rounds" not in tables:
+        raise ValueError(
+            "账本库结构过时, 缺少 strategy_rounds 表; "
+            "请执行 scripts/migrations/010_add_strategy_rounds.py <db_path>"
+        )

@@ -95,14 +95,21 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 | `smart_trader/storage/order_journal.py` | 订单日志仓储（SQLAlchemy Core 语句 + 事务）：`grid_positions`（逻辑仓位，含 `closed_reason` 归档原因；打开即校验结构，缺列时报错内联等价 ALTER 语句）+ `orders`（订单，`status` 为空承担 WAL） |
 | `smart_trader/storage/queries.py` | 只读查询构造（SQLAlchemy Core SELECT）：仓位 / 订单 / 策略键；写仓储与只读仓储共用，避免第二份查询真相 |
 | `smart_trader/storage/reader.py` | `OrderJournalReader`：只读账本（不建表、不写、不调交易所），供控制台 API 打开账本 |
+| `smart_trader/storage/exchange_account_store.py` | `ExchangeAccountStore`：交易所账户 CRUD、密钥加解密、连接测试状态；读取接口只暴露元数据与掩码 |
+| `smart_trader/storage/paper_store.py` | `PaperExchangeStore`：模拟盘账户状态 / 订单 / 持仓的 SQLite 持久化与成交流水事务 |
+| `smart_trader/exchange/account_crypto.py` | `SecretCipher`：Fernet 加解密与密钥掩码，主密钥来自 `SMART_TRADER_SECRET_KEY` |
+| `smart_trader/exchange/account_registry.py` | `ExchangeAccountRegistry`：按 `account_id` 懒构建并缓存 live/demo/paper 交易所；向 paper 账户分发 K 线 |
+| `smart_trader/exchange/paper/paper_exchange.py` | `PaperExchange`：内部模拟盘（K 线穿越限价成交、手续费/滑点、持仓与盈亏），不触达交易所 |
+| `smart_trader/strategy/round_manager.py` | `RoundManager`：策略执行轮次的账务、目标判定与状态机（`running` / `closing` / `closed`）；每根完成 K 线刷新已实现/浮动/累计盈亏与最大浮亏 R，目标达成后锁存收尾并驱动全平 |
 | `smart_trader/storage/command_store.py` | `CommandStore`：只写 `commands` 表（提交 / 原子认领 / 完成 / 查询），不碰仓位与订单 |
 | `smart_trader/strategy/control.py` | `ControllableStrategy` ABC：运行态快照 / 暂停 / 恢复 / 全平请求 / 撤销入场挂单 |
 | `smart_trader/task/command_runner.py` | `CommandRunner`：策略运行时内的命令轮询线程，认领并执行 `commands` 行；每轮写运行态心跳 |
 | `smart_trader/runtime.py` | `RuntimeRegistry`：`.data/runtime.json` 心跳文件（原子替换），记录可控策略的 key/symbol/方向/timeframe/is_running；API 读取后与账本摘要合并 |
 | `smart_trader/strategy_runtime.py` | `StrategyRuntime`：按启用配置的 `data_source` 装配策略任务与事件循环（WS / Timer 可同时存在，各自在守护线程中运行）；没有启用配置或装配失败时只记日志，控制台继续可用 |
-| `smart_trader/api/` | `schemas`（响应契约）+ `service`（账本派生与聚合）+ `market_service`（K线+AlphaTrend）+ `market_provider`（惰性行情实例）+ `command_service`（命令视图）+ `app`（FastAPI 路由；P0 只读 + P1 命令提交 + P2 公共行情；可选启停钩子供统一入口挂载策略运行时） |
+| `smart_trader/market_provider.py` | `MarketDataProvider`：线程安全惰性公共行情实例；控制台与策略运行时共享，失败不影响控制台其它页面 |
+| `smart_trader/api/` | `schemas`（响应契约）+ `service`（账本派生与聚合）+ `market_service`（K线+AlphaTrend）+ `command_service`（命令视图）+ `account_service`（账户 CRUD/测试/引用护栏）+ `app`（FastAPI 路由；P0 只读 + P1 命令提交 + P2 公共行情 + P5 账户管理；可选启停钩子供统一入口挂载策略运行时） |
 | `smart_trader/exchange/binance/binance_exchange.py` | 完整适配器 + `BinanceMarketData`（只读公共行情，无交易/账户能力）+ `create_public_market_data`（零凭据） |
-| `web/` | React + Vite 控制台（总览 / 策略 / 行情），HashRouter；策略页为实例列表 + 详情（配置 / 持仓 / 归档 / 订单 / 行情 五个 Tab），`npm run build` 产物可由 API 托管 |
+| `web/` | React + Vite 控制台（总览 / 策略 / 账户 / 行情），HashRouter；策略页为实例列表 + 详情（配置 / 轮次 / 持仓 / 归档 / 订单 / 行情 六个 Tab），账户页管理交易所账户与模拟盘参数，`npm run build` 产物可由 API 托管 |
 | `run.py` | 唯一进程入口：控制台 API + 策略运行时同进程；按每个策略配置的 `data_source` 装配 WS / Timer 循环 |
 | `scripts/migrations/` | 库结构演化编号脚本（纯运维，与业务包解耦）：每次演化新增一个编号文件，手动对存量库执行一次；幂等，重复执行无害 |
 | `smart_trader/execution/limit_order_chaser.py` | 追单执行策略 |
@@ -158,6 +165,8 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 | Step 40 | **同账户 symbol+方向唯一策略 + 尘埃残量止损保护**：`StrategyRuntime` 启动装配（`_drop_conflicting_records`）与热新增（`_add_strategy`）按 `(symbol, position_side)` 去重，后到策略 ERROR 跳过；交易所净持仓不按 `strategy_key` 隔离，同方向并行会互相把成交对账成外部平仓。`PositionReconciler` 接收 `SymbolInfo` 与最新收盘价，部分外部扣减后残量低于 `min_qty` / `min_notional` 时整层归档，避免留下永远下不出去的止损；`check_close_position` 按仓位隔离下单异常并置 `acted`，强制出场默认走 `PlaceOrderBehavior.NORMAL`。回归：`tests/test_strategy_runtime.py` / `test_position_reconciler.py` / `test_stop_loss.py` | 已完成 |
 | Step 41 | **严格顺势加仓**：删除 `TrendSpacingGate` 的"只有一层时第二层无条件"与"最外层两层回踩带"；无论层数，只允许相对最外层**已成交**层在盈利方向走出 `trend_spacing_rate` 后加仓，基准不再包含零数量未成交层。避免逆势 / 回踩加仓，以及在 `alpha_trend_inverse` 下放大逆势敞口。回归：`tests/test_entry_gate.py` / `test_signal_grid_strategy.py` / `test_signal_grid_signal_path.py` | 已完成 |
 | Step 42 | **策略详情盈亏汇总**：详情页状态条下方新增四张盈亏卡片（已实现盈亏合计及活跃/归档拆分、平仓笔数、胜率、平均每笔盈亏），前端复用 `GET /api/positions?include_closed=true` 的账本派生数据聚合，不新增接口、不含浮动盈亏；`entry_discarded` 归档不计入平仓笔数与胜率 | 已完成 |
+| Step 43 | **策略执行轮次（P4）**：新增 `strategy_rounds` 表与 `grid_positions.round_id`；`RoundManager` 每根完成 K 线刷新轮次已实现/浮动/累计盈亏与最大浮亏 R（含单层止损的已实现亏损），趋势模式可配置“累计盈亏 ≥ max(2R, 最小盈利)”目标；目标触发即锁存 `closing`、撤销未成交入场单、全部仓位走现有 force 限价路径，收尾期间入口闸门禁止开新仓；敞口清零后结束本轮并创建下一轮。手动全平 / 达到最大层数止损 / 外部对账清仓同样结束本轮，单层止盈止损全部保留。新增轮次 API 与策略详情“轮次”Tab。迁移脚本 `010_add_strategy_rounds.py`（设计见 `02-domain-model.md` 十三、`03-coding-design.md` 十一） | 已完成 |
+| Step 44 | **多交易所账户（P5）**：新增 `exchange_accounts` 表与 `StrategyConfigPayload.account_id`；账户类型 `live` / `demo` / `paper`，密钥 Fernet 加密、只写不读、列表掩码；`ExchangeAccountRegistry` 按账户懒构建交易所，`StrategyRuntime` 按 `(account_id, symbol, position_side)` 隔离冲突；行情仍由共享公共行情提供。新增内部模拟盘 `PaperExchange`（K 线穿越限价成交、手续费/滑点、SQLite 持久化）。存量 `.env` 账户由迁移脚本 011 播种为 `default` 并绑定存量策略；模拟盘表由 012 创建。新增账户 API 与控制台“账户”页，策略创建时选择账户（创建后不可改）。密钥更新 v1 要求重启 `run.py` 生效 | 已完成 |
 
 ### 待办清单（Step 5）
 
@@ -398,6 +407,19 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
       （首轮必告警），差额归零给一条收敛 info —— 反向偏差"不自动改动"会长期
       存在，不去重则每根 K 线刷屏；去重状态为实例内存态，重启后重新告警一次
       （与"启动时提醒一次"的运维预期一致）。
+13. **轮次是账本一等公民**（Step 43）：每个 `strategy_key` 同时最多一个未结束轮次；
+    新仓位建仓时写入当前 `round_id`；轮次账务只统计同一 `round_id` 的仓位（含已归档），
+    **不能只统计 `self.positions`**（已归档层的已实现盈亏会丢失）。
+14. **轮次盈亏包含已实现 + 浮动，R 只增不减**：
+    `round_total = round_realized + round_unrealized`，
+    `R = max(0, -min(round_total))`；单层止损产生的已实现亏损通过 `round_realized`
+    计入 R。目标 `max(ratio × R, min_profit)` 只在 `running` 状态触发。
+15. **目标触发即锁存 `closing`，收尾期间禁止开新仓**：`closing` 轮次由
+    `RoundExitPolicy` 对全部有敞口仓位产出 `force=True`，沿用现有 force 限价路径；
+    即使价格回落、目标不再满足，也不回到 `running`。
+16. **轮次只在敞口清零后结束**：所有仓位 `quantity <= 0` 且无存活订单；
+    剩余零敞口空仓位立即按 `orphan_reaped` 归档（不等待孤儿超时），随后结束本轮并创建下一轮
+    （`abandoned` 除外）。手动全平 / 达到最大层数止损 / 外部对账导致清仓同样结束本轮。
 
 ## 十一、订单最终一致性（预写 + 对账）
 
@@ -455,6 +477,13 @@ WS / Timer 事件循环（守护线程），没有启用配置或装配失败时
 | `/api/positions/archived?strategy_key=&limit=&offset=` | 归档仓位分页（`active=0`，按 `updated_at` 倒序；返回 `items/total/limit/offset`） |
 | `/api/positions/{id}` | 仓位详情 + 全部订单 |
 | `/api/orders?strategy_key=&status=&limit=&offset=` | 订单分页（`status=unconfirmed` 映射 `status IS NULL`） |
+| `/api/strategies/{strategy_key}/rounds?limit=&offset=` | 策略执行轮次分页（`seq` 倒序，当前轮在最前） |
+| `/api/rounds/{round_id}` | 单个轮次视图（盈亏 / 最大浮亏 R / 目标 / 进度 / 结束原因） |
+| `/api/exchange-accounts` | 交易所账户列表（只返回元数据与 API Key 掩码） |
+| `/api/exchange-accounts/{id}` | 单个账户元数据 |
+| `POST /api/exchange-accounts` | 新建账户（密钥只写不读） |
+| `PUT /api/exchange-accounts/{id}` | 更新名称 / 密钥 / 模拟盘参数 / 启用状态；密钥留空表示不改 |
+| `POST /api/exchange-accounts/{id}/test` | 连接测试并回写 `status` |
 
 **边界约束**：
 
@@ -623,3 +652,82 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
 
 **安全边界**：浏览器中的 Key（环境变量注入或 localStorage）对使用者始终可见，
 其作用是阻止公网任意访问；公网部署必须经 HTTPS 反向代理，避免 Key 明文传输。
+
+## 十七、策略执行轮次（P4）
+
+**职责边界**：轮次是策略之上的账务与目标单元，位于 `strategy/round_manager.py`，
+不参与行情判定；`SignalGridStrategy` 只负责在固定时机调用它并把状态接到入口闸门 /
+离场策略链。轮次数据是账本事实（`strategy_rounds` 表），不是心跳内存态。
+
+**模块协作**：
+
+| 组件 | 职责 |
+| --- | --- |
+| `RoundManager` | 加载/创建当前轮次；每根完成 K 线 `observe(close)` 刷新已实现/浮动/累计盈亏与 R；判定目标；`request_close(reason)`；`complete_close()`；归档仓位时累加已实现盈亏；启动时收编存量仓位 |
+| `RoundExitPolicy` | 轮次处于 `closing` 时，对全部有敞口/存活订单的仓位产出 `force=True`，复用现有 force 限价路径 |
+| `RoundStateGate` | 轮次 `closing` 时拦截入场闸门链，收尾期间禁止开新仓 |
+| `SignalGridStrategy` | 建仓写 `round_id`；手动全平 / 上限止损 / 外部对账清仓时 `request_close`；无敞口时 `complete_close` 并创建下一轮；归档统一走 `_archive` 通知 `RoundManager` |
+
+**每根完成 K 线的顺序**（在既有流程中插入两处）：
+
+1. 停机补偿 → 跟踪止损 → 跟踪出场单 → 持仓对账；
+2. **`RoundManager.observe(close)`**：刷新本轮账务与 R；`running` 且达标时锁存 `closing(goal_reached)`；
+3. `check_close_position()`：`RoundExitPolicy` 驱动全部仓位 force 离场；手动全平 / 上限止损在同一处
+   `request_close`；
+4. 平仓优先于开仓：`closing` 轮次由 `RoundStateGate` 拦截开仓；
+5. 收集归档并写入账本；
+6. **无敞口时 `complete_close()`**：结束本轮、立即创建下一轮（`abandoned` 除外）。
+
+**为什么由 `RoundManager` 维护已归档仓位的已实现盈亏**：轮次账务必须跨越仓位归档
+（单层止损离场后仓位会从 `self.positions` 移出）。管理器在归档时把仓位已实现盈亏累加到
+内存累加器；重启时从 `strategy_rounds` + 该轮全部仓位（含归档）重新汇总，
+`realized_baseline` 保证收编存量仓位的升级前盈亏不被重复计入。
+
+**为什么收尾必须锁存**："全部平仓"在本系统是挂出场限价单并逐根跟踪成交，不是原子动作。
+若价格回落就撤销目标，会出现反复触发、反复挂/撤单的抖动；锁存 `closing` 后只前进不后退，
+直到敞口清零。
+
+**为什么轮次目标只在 trend 模式启用**：当前 R 口径依赖趋势模式"不断加层、浮亏是试错成本、
+浮盈集中在趋势段"的特征；网格模式的利润/回撤口径不同，后续单独设计。轮次本身对所有模式
+都记录（作为统计单元），只是 `enable_round_take_profit` 仅允许 trend 模式开启。
+
+**前端**：策略详情新增“轮次”Tab。当前轮次卡片展示状态、累计/已实现/浮动盈亏、R、目标与
+进度条；历史表格展示每个轮次的结束原因与最终盈亏。数据来自 `GET /api/strategies/{key}/rounds`，
+10 秒刷新；策略进程离线时展示最后一次落库快照。
+
+## 十八、多交易所账户（P5）
+
+**目标**：账户从进程级 `.env` 提升为一等实体。策略通过 `account_id` 选择账户；
+同一账户内 `(symbol, position_side)` 仍互斥，不同账户可并行同一交易对同一方向。
+
+**模块协作**：
+
+| 组件 | 职责 |
+| --- | --- |
+| `ExchangeAccountStore` | `exchange_accounts` CRUD；写入时用 `SecretCipher` 加密 Key/Secret；读取返回元数据与 `api_key_hint`；`credentials()` 仅供运行期构建客户端 |
+| `ExchangeAccountRegistry` | 按 `account_id` 懒构建并缓存 `Exchange`：`live` / `demo` 走 `create_binance_exchange`，`paper` 走 `PaperExchange`；向 paper 实例分发完成 K 线 |
+| `PaperExchange` | 实现 `TradingPort` + `AccountPort`；K 线穿越限价成交、手续费/滑点、平均成本持仓、SQLite 持久化；不触达真实交易所 |
+| `StrategyRuntime` | 按 `payload.account_id` 解析账户；冲突键包含账户；Timer 循环使用共享公共行情；把账户注册表注册为 K 线观察者 |
+| `ConfigStore` / API | 创建/更新策略时校验账户存在且启用；`account_id` 是身份字段，创建后不可改；账户被引用时禁止停用 |
+
+**行情与账户解耦**：`MarketDataProvider` 提供无凭据公共行情，所有策略与 Timer 循环共享；
+账户只负责交易与账户查询。这样多账户不会重复建立行情连接。
+
+**paper 撮合顺序**：`DataEventLoop.loop` 在提交策略任务前通知 K 线观察者；paper 实例
+用完成 K 线的 `high/low` 判断限价单是否成交，写入 `paper_orders` / `paper_positions` /
+`paper_account_state`；随后策略查询订单时看到最新事实。只处理 `finished=True`，并按
+`(symbol, timeframe, timestamp)` 去重。
+
+**密钥边界**：
+
+- 前端只写不读；所有 GET 只返回 `api_key_hint`；
+- `SMART_TRADER_SECRET_KEY` 必填（paper 账户除外）；缺失时 live/demo 账户构建失败并记录明确日志；
+- 日志与异常消息禁止包含 Key/Secret；`bootstrap.py` 原有的前 5 位日志已删除；
+- 密钥更新 v1 不热切换：保存后需重启 `run.py`，运行中的策略继续使用旧客户端。
+
+**迁移**：
+
+- `011_add_exchange_accounts.py`：建表；从 `.env` 的 `BINANCE_*_MAIN` 播种 `id=default`
+  账户（加密存储）；为所有存量 `strategy_configs.payload` 补 `account_id=default`。幂等。
+- `012_add_paper_tables.py`：建模拟盘状态/订单/持仓表。幂等。
+- 新建库由 `schema.metadata.create_all` 直接创建，无需迁移。

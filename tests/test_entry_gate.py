@@ -24,6 +24,7 @@ from smart_trader.strategy.entry_gate import (
     MaxOrderStopLossGate,
     MaxPositionsGate,
     PriceRangeGate,
+    RoundStateGate,
     SignalTriggerGate,
     TrendSpacingGate,
 )
@@ -669,3 +670,20 @@ def test_entry_context_accepts_market_signal_field():
 
     assert ctx.market_signal is signal, "行情信号应被正确持有"
     assert signal.direction is SignalDirection.SHORT, "方向应原样透传"
+
+
+# ---- RoundStateGate ----
+
+
+def test_round_state_gate_allows_when_round_running():
+    """轮次 running 时放行"""
+    gate = RoundStateGate(lambda: False)
+
+    assert gate.allow(make_entry_context()) is True
+
+
+def test_round_state_gate_blocks_when_round_closing():
+    """轮次 closing 时拦截全部新开仓"""
+    gate = RoundStateGate(lambda: True)
+
+    assert gate.allow(make_entry_context()) is False

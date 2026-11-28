@@ -169,7 +169,7 @@ def test_trend_spacing_gate_when_grid_spacing_is_absent():
 
 
 def test_entry_gate_chain_order_with_trend_spacing():
-    """闸门链顺序: 上限 → 信号 → 价格区间 → 顺势间距 → 上限止损"""
+    """闸门链顺序: 上限 → 信号 → 价格区间 → 顺势间距 → 上限止损 → 轮次状态"""
     strategy, _, _, _ = build_strategy(
         entry_mode=EntryMode.TREND,
         grid_spacing_rate=None,
@@ -185,7 +185,8 @@ def test_entry_gate_chain_order_with_trend_spacing():
         "PriceRangeGate",
         "TrendSpacingGate",
         "MaxOrderStopLossGate",
-    ], "顺势间距闸门必须占据网格间距闸门的位置"
+        "RoundStateGate",
+    ], "顺势间距闸门必须占据网格间距闸门的位置, 轮次状态闸门在末尾"
 
 
 # ---- 装配契约: 信号离场口味（止盈 vs 批量减仓） ----
@@ -296,7 +297,7 @@ def test_resting_take_profit_absent_when_limit_order_disabled():
 
 
 def test_entry_gate_chain_preserves_declared_order():
-    """闸门链顺序: 上限 → 信号 → 价格区间 → 间距 → 上限止损"""
+    """闸门链顺序: 上限 → 信号 → 价格区间 → 间距 → 上限止损 → 轮次状态"""
     strategy, _, _, _ = build_strategy(
         signal=FakeSignal(), signal_kind=SignalKind.TRIGGER, lowest_price=0.4
     )
@@ -309,7 +310,8 @@ def test_entry_gate_chain_preserves_declared_order():
         "PriceRangeGate",
         "GridSpacingGate",
         "MaxOrderStopLossGate",
-    ], "闸门顺序必须与既有判定顺序一致"
+        "RoundStateGate",
+    ], "闸门顺序必须与既有判定顺序一致, 轮次状态闸门在末尾"
 
 
 # ---- 边界行为（必须保留的现状语义）----

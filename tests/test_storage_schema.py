@@ -28,6 +28,11 @@ _TABLES = (
     "strategy_configs",
     "position_acks",
     "strategy_kline_state",
+    "strategy_rounds",
+    "exchange_accounts",
+    "paper_account_state",
+    "paper_orders",
+    "paper_positions",
 )
 
 
@@ -208,9 +213,11 @@ CREATE TABLE IF NOT EXISTS grid_positions (
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    closed_reason TEXT
+    closed_reason TEXT,
+    round_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_grid_positions_strategy ON grid_positions(strategy_key, active);
+CREATE INDEX IF NOT EXISTS idx_grid_positions_round ON grid_positions(round_id);
 
 CREATE TABLE IF NOT EXISTS orders (
     order_id TEXT PRIMARY KEY,
@@ -283,5 +290,83 @@ CREATE TABLE IF NOT EXISTS strategy_kline_state (
     strategy_key TEXT PRIMARY KEY,
     last_finished_kline_ms INTEGER NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS strategy_rounds (
+    id TEXT PRIMARY KEY,
+    strategy_key TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    close_reason TEXT,
+    realized_baseline REAL NOT NULL DEFAULT 0,
+    max_loss REAL NOT NULL DEFAULT 0,
+    realized_pnl REAL NOT NULL DEFAULT 0,
+    unrealized_pnl REAL NOT NULL DEFAULT 0,
+    total_pnl REAL NOT NULL DEFAULT 0,
+    target_amount REAL NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    triggered_at TEXT,
+    closed_at TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_rounds_current ON strategy_rounds(strategy_key, status);
+CREATE INDEX IF NOT EXISTS idx_strategy_rounds_seq ON strategy_rounds(strategy_key, seq);
+
+CREATE TABLE IF NOT EXISTS exchange_accounts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    exchange TEXT NOT NULL,
+    account_type TEXT NOT NULL,
+    api_key_encrypted TEXT,
+    api_secret_encrypted TEXT,
+    api_key_hint TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'unvalidated',
+    last_validated_at TEXT,
+    validation_error TEXT,
+    paper_initial_balance REAL NOT NULL DEFAULT 10000,
+    paper_fee_rate REAL NOT NULL DEFAULT 0.0005,
+    paper_slippage_rate REAL NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT 'web',
+    updated_by TEXT NOT NULL DEFAULT 'web',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_account_state (
+    account_id TEXT PRIMARY KEY,
+    initial_balance REAL NOT NULL,
+    cash_balance REAL NOT NULL,
+    realized_pnl REAL NOT NULL DEFAULT 0,
+    fees_paid REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_orders (
+    account_id TEXT NOT NULL,
+    custom_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    price REAL,
+    filled_qty REAL NOT NULL DEFAULT 0,
+    avg_price REAL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, custom_id)
+);
+CREATE INDEX IF NOT EXISTS idx_paper_orders_symbol ON paper_orders(account_id, symbol, status);
+
+CREATE TABLE IF NOT EXISTS paper_positions (
+    account_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    position_side TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    avg_price REAL NOT NULL DEFAULT 0,
+    realized_pnl REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, symbol)
 );
 """

@@ -15,12 +15,17 @@ from smart_trader.model import (
     CommandAction,
     CommandStatus,
     DisablePositionPolicy,
+    ExchangeAccountStatus,
+    ExchangeAccountType,
+    ExchangeName,
     OrderSide,
     OrderStatus,
     OrderType,
     PositionAckStatus,
     PositionCloseReason,
     PositionSide,
+    RoundCloseReason,
+    RoundStatus,
     StrategyLifecycle,
 )
 
@@ -47,7 +52,30 @@ class GridPositionRow(BaseModel):
     trailing_stop_price: float | None = None
     active: bool = True
     closed_reason: PositionCloseReason | None = None
+    round_id: str | None = None
     created_at: str = ""
+    updated_at: str = ""
+
+
+class StrategyRoundRow(BaseModel):
+    """strategy_rounds 表的一行: 一个策略执行轮次"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = ""
+    strategy_key: str
+    seq: int
+    status: RoundStatus
+    close_reason: RoundCloseReason | None = None
+    realized_baseline: float = 0.0
+    max_loss: float = 0.0
+    realized_pnl: float = 0.0
+    unrealized_pnl: float = 0.0
+    total_pnl: float = 0.0
+    target_amount: float = 0.0
+    started_at: str = ""
+    triggered_at: str | None = None
+    closed_at: str | None = None
     updated_at: str = ""
 
 
@@ -131,4 +159,75 @@ class PositionAckRecord(BaseModel):
     acknowledged_at: str = ""
     revoked_at: str | None = None
     revoked_by: str | None = None
+    updated_at: str = ""
+
+
+class ExchangeAccountRow(BaseModel):
+    """exchange_accounts 表的一行; 密钥字段只存密文"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = ""
+    name: str
+    exchange: ExchangeName = ExchangeName.BINANCE
+    account_type: ExchangeAccountType
+    api_key_encrypted: str | None = None
+    api_secret_encrypted: str | None = None
+    api_key_hint: str = ""
+    enabled: bool = True
+    status: ExchangeAccountStatus = ExchangeAccountStatus.UNVALIDATED
+    last_validated_at: str | None = None
+    validation_error: str | None = None
+    paper_initial_balance: float = 10000.0
+    paper_fee_rate: float = 0.0005
+    paper_slippage_rate: float = 0.0
+    version: int = 1
+    created_by: str = "web"
+    updated_by: str = "web"
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class PaperAccountStateRow(BaseModel):
+    """paper_account_state 表的一行: 模拟盘资金状态"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str
+    initial_balance: float
+    cash_balance: float
+    realized_pnl: float = 0.0
+    fees_paid: float = 0.0
+    updated_at: str = ""
+
+
+class PaperOrderRow(BaseModel):
+    """paper_orders 表的一行: 模拟盘订单事实"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str
+    custom_id: str
+    symbol: str
+    side: OrderSide
+    quantity: float
+    price: float | None = None
+    filled_qty: float = 0.0
+    avg_price: float | None = None
+    status: OrderStatus = OrderStatus.OPEN
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class PaperPositionRow(BaseModel):
+    """paper_positions 表的一行: 模拟盘净持仓"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str
+    symbol: str
+    position_side: PositionSide
+    quantity: float
+    avg_price: float = 0.0
+    realized_pnl: float = 0.0
     updated_at: str = ""

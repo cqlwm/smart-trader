@@ -5,7 +5,7 @@
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -65,6 +65,22 @@ class EntryGateChain:
             if not gate.allow(ctx):
                 return False
         return True
+
+
+class RoundStateGate(EntryGate):
+    """轮次收尾期间禁止开新仓
+
+    轮次目标达成 / 手动全平 / 上限止损 / 外部对账清仓后, 轮次进入 `closing`；
+    必须等敞口清零、下一轮创建后才允许重新入场。
+
+    @param blocked 回调: 轮次是否处于 closing
+    """
+
+    def __init__(self, blocked: Callable[[], bool]) -> None:
+        self._blocked = blocked
+
+    def allow(self, ctx: EntryContext) -> bool:
+        return not self._blocked()
 
 
 class MaxPositionsGate(EntryGate):

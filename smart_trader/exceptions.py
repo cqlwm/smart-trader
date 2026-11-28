@@ -25,6 +25,11 @@ class ErrorCode(Enum):
     POSITION_ACK_NOT_FOUND = "position_ack_not_found"
     POSITION_ACK_TARGET_UNAVAILABLE = "position_ack_target_unavailable"
     POSITION_ACK_INVALID = "position_ack_invalid"
+    EXCHANGE_ACCOUNT_NOT_FOUND = "exchange_account_not_found"
+    EXCHANGE_ACCOUNT_NAME_EXISTS = "exchange_account_name_exists"
+    EXCHANGE_ACCOUNT_VERSION_CONFLICT = "exchange_account_version_conflict"
+    EXCHANGE_ACCOUNT_INVALID = "exchange_account_invalid"
+    EXCHANGE_ACCOUNT_IN_USE = "exchange_account_in_use"
 
 
 class SmartTraderError(Exception):

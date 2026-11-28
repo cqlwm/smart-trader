@@ -16,13 +16,14 @@ from fastapi.staticfiles import StaticFiles
 
 from smart_trader import log
 from smart_trader.api import (
+    account_service,
     command_service,
     config_service,
     position_ack_service,
     service,
 )
+from smart_trader.api.account_service import ExchangeAccountInUseError
 from smart_trader.api.config_service import ConfigFieldImmutableError
-from smart_trader.api.market_provider import MarketDataProvider
 from smart_trader.api.market_service import build_market_chart
 from smart_trader.api.position_ack_service import (
     AckInvalidError,
@@ -32,6 +33,10 @@ from smart_trader.api.schemas import (
     CommandPage,
     CommandRequest,
     CommandView,
+    ExchangeAccountCreateRequest,
+    ExchangeAccountTestView,
+    ExchangeAccountUpdateRequest,
+    ExchangeAccountView,
     HealthView,
     KillSwitchRequest,
     MarketChartView,
@@ -43,6 +48,8 @@ from smart_trader.api.schemas import (
     PositionDetailView,
     PositionPage,
     PositionView,
+    RoundPage,
+    RoundView,
     StrategyConfigCreateRequest,
     StrategyConfigUpdateRequest,
     StrategyConfigView,
@@ -51,6 +58,7 @@ from smart_trader.api.schemas import (
     StrategySummaryView,
 )
 from smart_trader.exceptions import SmartTraderError
+from smart_trader.market_provider import MarketDataProvider
 from smart_trader.model import CommandAction, OrderStatus, Symbol
 from smart_trader.runtime import RuntimeRegistry, RuntimeSnapshot
 from smart_trader.storage.command_store import CommandStore
@@ -59,6 +67,13 @@ from smart_trader.storage.config_store import (
     ConfigNotFoundError,
     ConfigStore,
     ConfigVersionConflictError,
+)
+from smart_trader.storage.exchange_account_store import (
+    ExchangeAccountInvalidError,
+    ExchangeAccountNameExistsError,
+    ExchangeAccountNotFoundError,
+    ExchangeAccountStore,
+    ExchangeAccountVersionConflictError,
 )
 from smart_trader.storage.position_ack_store import (
     PositionAckNotFoundError,
@@ -134,6 +149,30 @@ def _fixed_take_profit_keys(request: Request) -> set[str]:
     }
 
 
+def _account_store(request: Request) -> ExchangeAccountStore | None:
+    return cast(ExchangeAccountStore | None, request.app.state.accounts)
+
+
+def _require_account_store(request: Request) -> ExchangeAccountStore:
+    store = _account_store(request)
+    if store is None:
+        raise HTTPException(status_code=503, detail="交易所账户存储未配置")
+    return store
+
+
+def _ensure_account_usable(request: Request, account_id: str) -> None:
+    """配置写入前校验账户存在且启用; 未注入账户存储时跳过"""
+    store = _account_store(request)
+    if store is None:
+        return
+    try:
+        account_service.ensure_usable(store, account_id)
+    except ExchangeAccountNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ExchangeAccountInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _ack_store(request: Request) -> PositionAckStore | None:
     return cast(PositionAckStore | None, request.app.state.acks)
 
@@ -176,6 +215,108 @@ def get_strategies(request: Request) -> list[StrategySummaryView]:
     return service.list_strategy_summaries(
         _reader(request), _runtime_snapshot(request), _active_acks(request)
     )
+
+
+@router.get(
+    "/strategies/{strategy_key}/rounds", response_model=RoundPage
+)
+def get_strategy_rounds(
+    request: Request,
+    strategy_key: str,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> RoundPage:
+    """策略执行轮次分页（序号倒序, 当前轮在最前）"""
+    return service.list_round_views(
+        _reader(request),
+        strategy_key=strategy_key,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/rounds/{round_id}", response_model=RoundView)
+def get_round(request: Request, round_id: str) -> RoundView:
+    """单个轮次视图"""
+    view = service.get_round_view(_reader(request), round_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail="round not found")
+    return view
+
+
+@router.get("/exchange-accounts", response_model=list[ExchangeAccountView])
+def get_exchange_accounts(request: Request) -> list[ExchangeAccountView]:
+    """交易所账户列表（只返回元数据与 API Key 掩码）"""
+    return account_service.list_account_views(_require_account_store(request))
+
+
+@router.get("/exchange-accounts/{account_id}", response_model=ExchangeAccountView)
+def get_exchange_account(
+    request: Request, account_id: str
+) -> ExchangeAccountView:
+    view = account_service.get_account_view(
+        _require_account_store(request), account_id
+    )
+    if view is None:
+        raise HTTPException(status_code=404, detail="account not found")
+    return view
+
+
+@router.post(
+    "/exchange-accounts", response_model=ExchangeAccountView, status_code=201
+)
+def create_exchange_account(
+    request: Request, body: ExchangeAccountCreateRequest
+) -> ExchangeAccountView:
+    """新建账户; API Key/Secret 只写不读"""
+    try:
+        return account_service.create_account(
+            _require_account_store(request), body
+        )
+    except ExchangeAccountNameExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ExchangeAccountInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put(
+    "/exchange-accounts/{account_id}", response_model=ExchangeAccountView
+)
+def update_exchange_account(
+    request: Request, account_id: str, body: ExchangeAccountUpdateRequest
+) -> ExchangeAccountView:
+    """更新账户; 密钥留空表示不修改"""
+    store = _require_account_store(request)
+    try:
+        return account_service.update_account(
+            store, _config_store(request), account_id, body
+        )
+    except ExchangeAccountNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExchangeAccountVersionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ExchangeAccountNameExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ExchangeAccountInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ExchangeAccountInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/exchange-accounts/{account_id}/test",
+    response_model=ExchangeAccountTestView,
+)
+def test_exchange_account(
+    request: Request, account_id: str
+) -> ExchangeAccountTestView:
+    """连接测试并回写账户状态"""
+    try:
+        return account_service.test_account(
+            _require_account_store(request), account_id
+        )
+    except ExchangeAccountNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/market/chart", response_model=MarketChartView)
@@ -231,6 +372,7 @@ def create_config(
     request: Request, body: StrategyConfigCreateRequest
 ) -> StrategyConfigView:
     """新建配置; 策略键冲突返回 409"""
+    _ensure_account_usable(request, body.payload.account_id)
     try:
         return config_service.create_config(
             _config_store(request),
@@ -249,6 +391,7 @@ def update_config(
     request: Request, strategy_key: str, body: StrategyConfigUpdateRequest
 ) -> StrategyConfigView:
     """覆盖更新参数; 启停走 enable / disable 端点"""
+    _ensure_account_usable(request, body.payload.account_id)
     try:
         return config_service.update_config(
             _config_store(request),
@@ -505,6 +648,7 @@ def create_app(
     market_provider: MarketDataProvider | None = None,
     config_store: ConfigStore | None = None,
     ack_store: PositionAckStore | None = None,
+    account_store: ExchangeAccountStore | None = None,
     on_startup: Callable[[], None] | None = None,
     on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
@@ -537,6 +681,7 @@ def create_app(
     app.state.market_provider = market_provider
     app.state.configs = config_store
     app.state.acks = ack_store
+    app.state.accounts = account_store
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,

@@ -87,10 +87,18 @@ class SignalGridStrategyConfig(BaseModel):
     # 固定比例止盈率
     fixed_take_profit_rate: float = 0.006
 
+    # 轮次止盈（仅 trend 模式）: 本轮累计盈亏 >= max(ratio × R, 最小盈利)
+    # R = 本轮累计盈亏最低点的绝对值（含单层止损产生的已实现亏损）
+    enable_round_take_profit: bool = False
+    round_profit_target_ratio: float = Field(default=2.0, gt=0)
+    round_min_profit_amount: float = Field(default=10.0, ge=0)
+
     place_order_behavior: PlaceOrderBehavior = PlaceOrderBehavior.CHASER_OPEN
 
     # 账本归属键: 多策略共享一个数据库, 按此键存取订单
     strategy_key: str
+    # 交易所账户: 创建策略时选择, 之后不可修改
+    account_id: str = Field(default="default", min_length=1)
 
     # 达到最大订单数全部止损
     enable_max_order_stop_loss: bool = False
@@ -110,6 +118,13 @@ class SignalGridStrategyConfig(BaseModel):
         validate_spacing_mode(
             self.entry_mode, self.grid_spacing_rate, self.trend_spacing_rate
         )
+        return self
+
+    @model_validator(mode="after")
+    def _require_trend_for_round_take_profit(self) -> "SignalGridStrategyConfig":
+        """轮次止盈当前只支持趋势模式"""
+        if self.enable_round_take_profit and self.entry_mode is not EntryMode.TREND:
+            raise ValueError("enable_round_take_profit 仅支持 entry_mode=trend")
         return self
 
 

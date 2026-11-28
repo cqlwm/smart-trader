@@ -8,8 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smart_trader.api.app import create_app
-from smart_trader.api.market_provider import MarketDataProvider
 from smart_trader.exchange.ports import MarketDataPort
+from smart_trader.market_provider import MarketDataProvider
 from smart_trader.model import Kline
 from smart_trader.storage.command_store import CommandStore
 from smart_trader.storage.order_journal import OrderJournal

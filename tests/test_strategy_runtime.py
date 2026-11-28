@@ -16,6 +16,7 @@ import pytest
 
 from smart_trader.data_event_loop import DataEventLoop, Task
 from smart_trader.exchange.ports import Exchange, MarketDataPort
+from smart_trader.market_provider import MarketDataProvider
 from smart_trader.model import (
     DataSource,
     DisablePositionPolicy,
@@ -163,9 +164,20 @@ class RuntimeFactory:
             timer_created.append(loop)
             return loop
 
+        exchange_holder: dict[str, Exchange] = {}
+
+        def resolve_exchange(account_id: str) -> Exchange:
+            if account_id not in exchange_holder:
+                exchange_holder[account_id] = exchange_factory()
+            return exchange_holder[account_id]
+
+        def market_factory() -> MarketDataPort:
+            return resolve_exchange("default")
+
         runtime = StrategyRuntime(
             records,
-            exchange_factory=exchange_factory,
+            exchange_for=resolve_exchange,
+            market_provider=MarketDataProvider(market_factory),
             journal=self._journal,
             command_store=self._commands,
             registry=self.registry,
@@ -212,8 +224,10 @@ def _record(
     lifecycle: StrategyLifecycle = StrategyLifecycle.ACTIVE,
     disable_policy: DisablePositionPolicy | None = None,
     position_side: PositionSide = PositionSide.LONG,
+    account_id: str = "default",
 ) -> StrategyConfigRecord:
     payload = StrategyConfigPayload(
+        account_id=account_id,
         symbol=symbol,
         timeframe=timeframe,
         data_source=data_source,
@@ -599,7 +613,7 @@ def test_strategy_startup_failure_keeps_console_alive(
     with caplog.at_level(logging.ERROR):
         runtime.start()
 
-    assert "策略运行时启动失败" in caplog.text
+    assert "策略装配失败" in caplog.text, "单账户/单策略失败必须记录并隔离"
     assert _heartbeat(runtime_factory) is None
 
 
@@ -613,7 +627,7 @@ def test_invalid_payload_keeps_console_alive(
     with caplog.at_level(logging.ERROR):
         runtime.start()
 
-    assert "策略运行时启动失败" in caplog.text
+    assert "策略装配失败" in caplog.text, "单账户/单策略失败必须记录并隔离"
     assert _heartbeat(runtime_factory) is None
 
 
@@ -956,3 +970,71 @@ def test_hot_add_disabled_config_is_ignored(
 
     assert exchange_calls == []
     assert timer_loops == []
+
+
+def test_same_account_same_symbol_and_side_conflicts(
+    runtime_factory: RuntimeFactory,
+) -> None:
+    """同一账户同一方向只加载先到的策略"""
+    timer_loops: list[RecordingTimerLoop] = []
+    runtime = runtime_factory(
+        [
+            _record("first", DataSource.TIMER, account_id="ACC_A"),
+            _record("second", DataSource.TIMER, account_id="ACC_A"),
+        ],
+        exchange_factory=_UnusedExchange,
+        timer_loops=timer_loops,
+    )
+    runtime.start()
+
+    assert len(timer_loops) == 1
+    assert len(timer_loops[0].tasks) == 1, "冲突策略不得挂载"
+
+
+def test_different_accounts_can_run_same_symbol_and_side(
+    runtime_factory: RuntimeFactory,
+) -> None:
+    """不同账户可并行同一交易对同一方向"""
+    timer_loops: list[RecordingTimerLoop] = []
+    exchange_calls: list[bool] = []
+
+    def exchange_factory() -> Exchange:
+        exchange_calls.append(True)
+        return _UnusedExchange()
+
+    runtime = runtime_factory(
+        [
+            _record("account_a", DataSource.TIMER, account_id="ACC_A"),
+            _record("account_b", DataSource.TIMER, account_id="ACC_B"),
+        ],
+        exchange_factory=exchange_factory,
+        timer_loops=timer_loops,
+    )
+    runtime.start()
+
+    assert len(timer_loops) == 1
+    assert len(timer_loops[0].tasks) == 2
+    assert len(exchange_calls) >= 2, "每个账户必须解析自己的交易所"
+
+
+def test_hot_update_account_change_requires_restart(
+    runtime_factory: RuntimeFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """账户是身份字段: 热更新不得切换账户"""
+    state = [_record("strategy", DataSource.TIMER, account_id="ACC_A")]
+    timer_loops: list[RecordingTimerLoop] = []
+    runtime = runtime_factory(
+        state,
+        exchange_factory=_UnusedExchange,
+        timer_loops=timer_loops,
+        configs_provider=lambda: list(state),
+    )
+    runtime.start()
+
+    state[0] = _record(
+        "strategy", DataSource.TIMER, account_id="ACC_B", version=2
+    )
+    with caplog.at_level(logging.WARNING):
+        runtime.sync_configs_once()
+
+    assert "account_id 变更" in caplog.text

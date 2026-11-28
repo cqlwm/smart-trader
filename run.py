@@ -20,14 +20,18 @@ import dotenv
 import uvicorn
 from fastapi import FastAPI
 
-from bootstrap import create_binance_exchange, create_public_market_data
+from bootstrap import create_public_market_data
 from smart_trader import log
 from smart_trader.api.app import create_app as build_api_app
-from smart_trader.api.market_provider import MarketDataProvider
+from smart_trader.exchange.account_crypto import cipher_from_env
+from smart_trader.exchange.account_registry import ExchangeAccountRegistry
+from smart_trader.market_provider import MarketDataProvider
 from smart_trader.runtime import RuntimeRegistry
 from smart_trader.storage.command_store import CommandStore
 from smart_trader.storage.config_store import ConfigStore
+from smart_trader.storage.exchange_account_store import ExchangeAccountStore
 from smart_trader.storage.order_journal import OrderJournal
+from smart_trader.storage.paper_store import PaperExchangeStore
 from smart_trader.storage.position_ack_store import PositionAckStore
 from smart_trader.storage.reader import OrderJournalReader
 from smart_trader.strategy_runtime import StrategyRuntime
@@ -69,15 +73,28 @@ def create_application() -> FastAPI:
     commands = CommandStore(DB_PATH)
     config_store = ConfigStore(DB_PATH)
     ack_store = PositionAckStore(DB_PATH)
+    cipher = cipher_from_env()
+    if cipher is None:
+        logger.error(
+            "SMART_TRADER_SECRET_KEY 未配置: live/demo 交易所账户将无法解密; "
+            "paper 账户不受影响"
+        )
+    account_store = ExchangeAccountStore(DB_PATH, cipher)
+    paper_store = PaperExchangeStore(DB_PATH)
+    account_registry = ExchangeAccountRegistry(account_store, paper_store)
     reader = OrderJournalReader(DB_PATH)
     registry = RuntimeRegistry(db_path.parent / "runtime.json")
+    market_provider = MarketDataProvider(create_public_market_data)
 
     runtime = StrategyRuntime(
         config_store.list(),
-        exchange_factory=lambda: create_binance_exchange("main"),
+        exchange_for=account_registry.resolve,
+        market_provider=market_provider,
         journal=journal,
         command_store=commands,
         registry=registry,
+        # 模拟盘撮合先于策略任务看到完成 K 线
+        kline_observers=[account_registry.on_kline],
         # 运行中轮询配置: 新增策略与调参无需重启进程
         configs_provider=config_store.list,
         # 停用流程需要回写生命周期状态
@@ -88,9 +105,12 @@ def create_application() -> FastAPI:
         """先停策略运行时, 再释放账本句柄"""
         try:
             runtime.stop()
+            account_registry.close()
         finally:
             reader.close()
             ack_store.close()
+            account_store.close()
+            paper_store.close()
             config_store.close()
             commands.close()
             journal.close()
@@ -102,9 +122,10 @@ def create_application() -> FastAPI:
         cors_origins=_cors_origins(),
         static_dir=static_dir if (static_dir / "index.html").is_file() else None,
         runtime_path=registry.path,
-        market_provider=MarketDataProvider(create_public_market_data),
+        market_provider=market_provider,
         config_store=config_store,
         ack_store=ack_store,
+        account_store=account_store,
         on_startup=runtime.start,
         on_shutdown=shutdown,
     )

@@ -11,12 +11,17 @@ from smart_trader.model import (
     CommandAction,
     CommandStatus,
     DisablePositionPolicy,
+    ExchangeAccountStatus,
+    ExchangeAccountType,
+    ExchangeName,
     OrderSide,
     OrderStatus,
     OrderType,
     PositionAckStatus,
     PositionCloseReason,
     PositionSide,
+    RoundCloseReason,
+    RoundStatus,
     StrategyLifecycle,
 )
 from smart_trader.strategy.config_payload import StrategyConfigPayload
@@ -58,6 +63,7 @@ class PositionView(ApiModel):
     phase: PositionPhase
     active: bool
     closed_reason: PositionCloseReason | None
+    round_id: str | None
 
     quantity: float
     price: float
@@ -92,6 +98,33 @@ class PositionDetailView(PositionView):
 
 class PositionPage(ApiModel):
     items: list[PositionView]
+    total: int
+    limit: int
+    offset: int
+
+
+class RoundView(ApiModel):
+    """策略执行轮次视图（策略进程每根完成 K 线刷新的快照）"""
+
+    id: str
+    strategy_key: str
+    seq: int
+    status: RoundStatus
+    close_reason: RoundCloseReason | None
+    realized_pnl: float
+    unrealized_pnl: float
+    total_pnl: float
+    max_loss: float
+    target_amount: float
+    progress: float | None
+    started_at: str
+    triggered_at: str | None
+    closed_at: str | None
+    updated_at: str
+
+
+class RoundPage(ApiModel):
+    items: list[RoundView]
     total: int
     limit: int
     offset: int
@@ -139,6 +172,7 @@ class PositionAckPage(ApiModel):
 
 class StrategySummaryView(ApiModel):
     strategy_key: str
+    account_id: str | None = None
     symbol: str
     position_side: PositionSide
     timeframe: str | None = None
@@ -247,6 +281,56 @@ class MarketChartView(ApiModel):
     trend: int
     last_price: float
     last_breakout_timestamp: int | None
+
+
+class ExchangeAccountView(ApiModel):
+    """交易所账户元数据; 永不包含 Key/Secret 明文或密文"""
+
+    id: str
+    name: str
+    exchange: ExchangeName
+    account_type: ExchangeAccountType
+    api_key_hint: str
+    enabled: bool
+    status: ExchangeAccountStatus
+    last_validated_at: str | None
+    validation_error: str | None
+    paper_initial_balance: float
+    paper_fee_rate: float
+    paper_slippage_rate: float
+    version: int
+    created_at: str
+    updated_at: str
+
+
+class ExchangeAccountCreateRequest(ApiModel):
+    name: str = Field(min_length=1)
+    exchange: ExchangeName = ExchangeName.BINANCE
+    account_type: ExchangeAccountType
+    api_key: str | None = None
+    api_secret: str | None = None
+    paper_initial_balance: float = Field(default=10000.0, gt=0)
+    paper_fee_rate: float = Field(default=0.0005, ge=0)
+    paper_slippage_rate: float = Field(default=0.0, ge=0)
+    enabled: bool = True
+
+
+class ExchangeAccountUpdateRequest(ApiModel):
+    expected_version: int = Field(ge=1)
+    name: str | None = None
+    api_key: str | None = None
+    api_secret: str | None = None
+    enabled: bool | None = None
+    paper_initial_balance: float | None = Field(default=None, gt=0)
+    paper_fee_rate: float | None = Field(default=None, ge=0)
+    paper_slippage_rate: float | None = Field(default=None, ge=0)
+
+
+class ExchangeAccountTestView(ApiModel):
+    account_id: str
+    status: ExchangeAccountStatus
+    message: str | None
+    checked_at: str
 
 
 class StrategyConfigView(ApiModel):

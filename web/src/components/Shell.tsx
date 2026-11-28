@@ -23,8 +23,15 @@ const PAGES = [
     desc: "实例配置、仓位与运行状态",
   },
   {
-    path: "/market",
+    path: "/accounts",
     index: "03",
+    label: "账户",
+    en: "ACCOUNTS",
+    desc: "交易所账户与模拟盘",
+  },
+  {
+    path: "/market",
+    index: "04",
     label: "行情",
     en: "MARKET",
     desc: "K 线 / AlphaTrend / 仓位标记",

@@ -19,6 +19,8 @@ from smart_trader.api.schemas import (
     PositionPhase,
     PositionView,
     ReconcileView,
+    RoundPage,
+    RoundView,
     StrategySummaryView,
 )
 from smart_trader.model import (
@@ -35,6 +37,7 @@ from smart_trader.storage.records import (
     GridPositionRow,
     OrderRecord,
     PositionAckRecord,
+    StrategyRoundRow,
 )
 from smart_trader.strategy.grid_position import GridPosition
 
@@ -154,6 +157,7 @@ def _position_view(
         phase=cast(PositionPhase, position.phase),
         active=position.active,
         closed_reason=position.closed_reason,
+        round_id=position.round_id,
         quantity=position.quantity,
         price=position.price,
         entry_filled=position.entry_filled,
@@ -379,6 +383,11 @@ def _summaries_from(
         summaries.append(
             StrategySummaryView(
                 strategy_key=strategy_key,
+                account_id=(
+                    runtime_info.account_id
+                    if runtime_info is not None and alive
+                    else None
+                ),
                 symbol=(
                     runtime_info.symbol
                     if runtime_info is not None and alive
@@ -434,6 +443,7 @@ def _summaries_from(
         summaries.append(
             StrategySummaryView(
                 strategy_key=strategy_key,
+                account_id=runtime_info.account_id or None,
                 symbol=runtime_info.symbol,
                 position_side=runtime_info.position_side,
                 timeframe=runtime_info.timeframe,
@@ -532,6 +542,57 @@ def _ack_stale_alert(
         order_id=ack.id,
         created_at=snapshot.checked_at,
     )
+
+
+def _round_view(row: StrategyRoundRow) -> RoundView:
+    """轮次行 → API 视图; 进度只在目标启用时计算"""
+    progress = None
+    if row.target_amount > 0:
+        progress = max(0.0, min(1.0, row.total_pnl / row.target_amount))
+    return RoundView(
+        id=row.id,
+        strategy_key=row.strategy_key,
+        seq=row.seq,
+        status=row.status,
+        close_reason=row.close_reason,
+        realized_pnl=row.realized_pnl,
+        unrealized_pnl=row.unrealized_pnl,
+        total_pnl=row.total_pnl,
+        max_loss=row.max_loss,
+        target_amount=row.target_amount,
+        progress=progress,
+        started_at=row.started_at,
+        triggered_at=row.triggered_at,
+        closed_at=row.closed_at,
+        updated_at=row.updated_at,
+    )
+
+
+def list_round_views(
+    reader: OrderJournalReader,
+    *,
+    strategy_key: str,
+    limit: int = 20,
+    offset: int = 0,
+) -> RoundPage:
+    """策略轮次分页（序号倒序, 当前轮在最前）"""
+    rows = reader.load_rounds(
+        strategy_key=strategy_key, limit=limit, offset=offset
+    )
+    return RoundPage(
+        items=[_round_view(row) for row in rows],
+        total=reader.count_rounds(strategy_key=strategy_key),
+        limit=limit,
+        offset=offset,
+    )
+
+
+def get_round_view(
+    reader: OrderJournalReader, round_id: str
+) -> RoundView | None:
+    """单个轮次视图; 不存在返回 None"""
+    row = reader.load_round(round_id)
+    return None if row is None else _round_view(row)
 
 
 def _runtime_alerts(

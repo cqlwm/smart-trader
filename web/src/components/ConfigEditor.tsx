@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type {
   DataSource,
   EntryMode,
+  ExchangeAccountView,
   OrderSide,
   OrderSizeUnit,
   PlaceOrderBehavior,
@@ -15,6 +16,7 @@ import type {
 export interface Draft {
   strategy_key: string;
   enabled: boolean;
+  account_id: string;
   symbol: string;
   timeframe: string;
   data_source: DataSource;
@@ -38,6 +40,9 @@ export interface Draft {
   fixed_rate_take_profit: boolean;
   take_profit_use_limit_order: boolean;
   fixed_take_profit_rate: string;
+  enable_round_take_profit: boolean;
+  round_profit_target_ratio: string;
+  round_min_profit_amount: string;
   place_order_behavior: PlaceOrderBehavior;
   enable_max_order_stop_loss: boolean;
   paused_after_stop_loss: boolean;
@@ -115,6 +120,7 @@ export function draftFromPayload(
   return {
     strategy_key: strategyKey,
     enabled,
+    account_id: payload.account_id,
     symbol: payload.symbol,
     timeframe: payload.timeframe,
     data_source: payload.data_source,
@@ -145,6 +151,9 @@ export function draftFromPayload(
     fixed_rate_take_profit: payload.fixed_rate_take_profit,
     take_profit_use_limit_order: payload.take_profit_use_limit_order,
     fixed_take_profit_rate: String(payload.fixed_take_profit_rate),
+    enable_round_take_profit: payload.enable_round_take_profit,
+    round_profit_target_ratio: String(payload.round_profit_target_ratio),
+    round_min_profit_amount: String(payload.round_min_profit_amount),
     place_order_behavior: payload.place_order_behavior,
     enable_max_order_stop_loss: payload.enable_max_order_stop_loss,
     paused_after_stop_loss: payload.paused_after_stop_loss,
@@ -200,8 +209,10 @@ export function payloadFromDraft(draft: Draft): StrategyConfigPayload {
   const trendSpacingRate = isTrendMode
     ? parseNumber("顺势间距", draft.trend_spacing_rate)
     : null;
+  const roundEnabled = isTrendMode && draft.enable_round_take_profit;
   const stopLossMode = signalStopLossModeOf(draft);
   return {
+    account_id: draft.account_id.trim(),
     symbol: draft.symbol.trim(),
     timeframe: draft.timeframe.trim(),
     data_source: draft.data_source,
@@ -227,6 +238,13 @@ export function payloadFromDraft(draft: Draft): StrategyConfigPayload {
     fixed_take_profit_rate: draft.fixed_rate_take_profit
       ? parseNumber("固定止盈率", draft.fixed_take_profit_rate)
       : parseInactiveNumber(draft.fixed_take_profit_rate),
+    enable_round_take_profit: roundEnabled,
+    round_profit_target_ratio: roundEnabled
+      ? parseNumber("轮次目标倍数", draft.round_profit_target_ratio)
+      : 2.0,
+    round_min_profit_amount: roundEnabled
+      ? parseNumber("轮次最小盈利", draft.round_min_profit_amount)
+      : 10.0,
     place_order_behavior: draft.place_order_behavior,
     enable_max_order_stop_loss: draft.enable_max_order_stop_loss,
     paused_after_stop_loss: draft.paused_after_stop_loss,
@@ -249,6 +267,7 @@ export function payloadFromDraft(draft: Draft): StrategyConfigPayload {
 
 export function ConfigEditor({
   editor,
+  accounts,
   formError,
   saving,
   onPatch,
@@ -257,6 +276,7 @@ export function ConfigEditor({
   showEnabled = true,
 }: {
   editor: EditorState;
+  accounts: ExchangeAccountView[];
   formError: string | null;
   saving: boolean;
   onPatch: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
@@ -284,6 +304,26 @@ export function ConfigEditor({
 
       <div className="config-form">
         <ConfigSection title="基础">
+          <ConfigField label="交易所账户 · 创建后不可变">
+            <SelectInput
+              value={draft.account_id}
+              options={
+                accounts.length > 0
+                  ? accounts.map((account) => ({
+                      value: account.id,
+                      label: `${account.name} · ${account.account_type}`,
+                    }))
+                  : [{ value: "", label: "请先在「账户」页创建账户" }]
+              }
+              disabled={editor.mode === "edit"}
+              onChange={(value) => onPatch("account_id", value)}
+            />
+            {accounts.length === 0 ? (
+              <span className="config-hint">
+                还没有可用账户，请先在「账户」页创建。
+              </span>
+            ) : null}
+          </ConfigField>
           <ConfigField label="策略键 · 不可变">
             <input
               type="text"
@@ -351,6 +391,9 @@ export function ConfigEditor({
                   value === "grid" ? "trend_spacing_rate" : "grid_spacing_rate",
                   "",
                 );
+                if (value === "grid") {
+                  onPatch("enable_round_take_profit", false);
+                }
               }}
             />
           </ConfigField>
@@ -505,6 +548,54 @@ export function ConfigEditor({
             ) : null}
           </ConfigBehavior>
         </ConfigSection>
+
+        {draft.entry_mode === "trend" ? (
+          <ConfigSection title="轮次止盈（趋势）">
+            <ConfigBehavior
+              control={
+                <Toggle
+                  label="启用轮次止盈"
+                  checked={draft.enable_round_take_profit}
+                  onChange={(checked) =>
+                    onPatch("enable_round_take_profit", checked)
+                  }
+                />
+              }
+            >
+              {draft.enable_round_take_profit ? (
+                <>
+                  <ConfigField label="目标倍数（× 最大浮亏 R）">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={draft.round_profit_target_ratio}
+                      onChange={(event) =>
+                        onPatch(
+                          "round_profit_target_ratio",
+                          event.target.value,
+                        )
+                      }
+                    />
+                  </ConfigField>
+                  <ConfigField label="最小盈利金额（USDT）">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={draft.round_min_profit_amount}
+                      onChange={(event) =>
+                        onPatch("round_min_profit_amount", event.target.value)
+                      }
+                    />
+                  </ConfigField>
+                  <p className="config-hint">
+                    本轮累计盈亏 ≥ max(倍数 × R, 最小盈利) 时全平并开启新轮；
+                    R 为本轮累计盈亏最低点（含单层止损）。
+                  </p>
+                </>
+              ) : null}
+            </ConfigBehavior>
+          </ConfigSection>
+        ) : null}
 
         <ConfigSection title="止损行为">
           <ConfigBehavior

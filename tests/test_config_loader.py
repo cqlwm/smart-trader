@@ -65,8 +65,10 @@ def _record(
     signal_type: StrategySignalType = StrategySignalType.ALPHA_TREND,
     desired_running: bool = True,
     lifecycle: StrategyLifecycle = StrategyLifecycle.ACTIVE,
+    account_id: str = "default",
 ) -> StrategyConfigRecord:
     payload = StrategyConfigPayload(
+        account_id=account_id,
         symbol="doge/usdt",
         timeframe="1m",
         data_source=data_source,
@@ -111,7 +113,11 @@ def test_builds_only_enabled_matching_source(journal: OrderJournal, exchange: Ex
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert len(tasks) == 1, "只应加载启用且数据源匹配的配置"
@@ -130,7 +136,11 @@ def test_ws_source_loads_ws_records(journal: OrderJournal, exchange: Exchange):
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.WS, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.WS,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert [_strategy_of(task).config.strategy_key for task in tasks] == [
@@ -150,7 +160,11 @@ def test_guard_config_is_loaded_paused(journal: OrderJournal, exchange: Exchange
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert len(tasks) == 1, "守护态配置重启后必须加载, 否则仓位无人跟踪"
@@ -170,7 +184,11 @@ def test_disabling_config_is_loaded_paused(journal: OrderJournal, exchange: Exch
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert len(tasks) == 1
@@ -189,7 +207,11 @@ def test_disabled_config_is_not_loaded(journal: OrderJournal, exchange: Exchange
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert tasks == []
@@ -205,7 +227,11 @@ def test_paused_active_config_starts_paused(journal: OrderJournal, exchange: Exc
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert len(tasks) == 1
@@ -220,7 +246,11 @@ def test_task_order_follows_input_order(journal: OrderJournal, exchange: Exchang
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     assert [_strategy_of(task).config.strategy_key for task in tasks] == [
@@ -241,7 +271,11 @@ def test_loads_inverted_alpha_trend_signal(
     ]
 
     tasks = build_strategy_tasks(
-        records, data_source=DataSource.TIMER, exchange=exchange, journal=journal
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
+        journal=journal,
     )
 
     config = _strategy_of(tasks[0]).config
@@ -259,7 +293,8 @@ def test_empty_selection_returns_empty_list(
     tasks = build_strategy_tasks(
         records,
         data_source=DataSource.TIMER,
-        exchange=exchange,
+        exchange_for=lambda account_id: exchange,
+        market=exchange,
         journal=journal,
     )
 
@@ -275,6 +310,34 @@ def test_invalid_payload_names_the_offending_strategy(
         build_strategy_tasks(
             records,
             data_source=DataSource.TIMER,
-            exchange=exchange,
+            exchange_for=lambda account_id: exchange,
+            market=exchange,
             journal=journal,
         )
+
+
+def test_each_record_resolves_its_own_account(
+    journal: OrderJournal, exchange: Exchange
+):
+    """不同 account_id 必须解析到不同交易端口"""
+    resolved: list[str] = []
+
+    def exchange_for(account_id: str) -> Exchange:
+        resolved.append(account_id)
+        return exchange
+
+    records = [
+        _record("account_a", DataSource.TIMER, account_id="ACC_A"),
+        _record("account_b", DataSource.TIMER, account_id="ACC_B"),
+    ]
+
+    tasks = build_strategy_tasks(
+        records,
+        data_source=DataSource.TIMER,
+        exchange_for=exchange_for,
+        market=exchange,
+        journal=journal,
+    )
+
+    assert len(tasks) == 2
+    assert resolved == ["ACC_A", "ACC_B"]

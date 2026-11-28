@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import Table, delete, insert, select, update
+from sqlalchemy import Table, delete, func, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
@@ -29,7 +29,11 @@ from smart_trader import log
 from smart_trader.model import OrderSide, PositionCloseReason
 from smart_trader.storage import queries, schema
 from smart_trader.storage.engine import create_engine_for_path, require_current_schema
-from smart_trader.storage.records import GridPositionRow, OrderRecord
+from smart_trader.storage.records import (
+    GridPositionRow,
+    OrderRecord,
+    StrategyRoundRow,
+)
 
 logger = log.getLogger(__name__)
 
@@ -67,6 +71,11 @@ class OrderJournal:
     def generate_order_id(side: OrderSide) -> str:
         """生成订单号（custom_id）"""
         return f"{side.value}{secrets.token_hex(nbytes=5)}"
+
+    @staticmethod
+    def generate_round_id() -> str:
+        """生成策略执行轮次号"""
+        return f"RND{secrets.token_hex(nbytes=5)}"
 
     # ---- 写 ----
 
@@ -150,6 +159,36 @@ class OrderJournal:
                 .values(active=0, closed_reason=reason.value, updated_at=_now())
             )
 
+    def save_round(self, round_row: StrategyRoundRow) -> None:
+        """写 / 更新轮次行; `started_at` 首写后不再变化"""
+        data: dict[str, Any] = round_row.model_dump(mode="json")
+        data["updated_at"] = _now()
+        with self._engine.begin() as conn:
+            stmt = sqlite_insert(schema.strategy_rounds).values(**data)
+            set_: dict[str, Any] = {
+                name: stmt.excluded[name]
+                for name in data
+                if name not in ("id", "started_at")
+            }
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[schema.strategy_rounds.c.id], set_=set_
+                )
+            )
+
+    def assign_positions_round(
+        self, position_ids: list[str], round_id: str
+    ) -> None:
+        """把若干仓位归属到指定轮次（收编存量仓位 / 迁移）"""
+        if not position_ids:
+            return
+        with self._engine.begin() as conn:
+            conn.execute(
+                update(schema.grid_positions)
+                .where(schema.grid_positions.c.id.in_(position_ids))
+                .values(round_id=round_id, updated_at=_now())
+            )
+
     def save_kline_watermark(self, strategy_key: str, kline_ms: int) -> None:
         """记录策略最后处理的完成K线时间(毫秒), 作为停机补偿的回放起点"""
         now = _now()
@@ -195,6 +234,44 @@ class OrderJournal:
             return queries.select_positions(
                 conn, strategy_key=strategy_key, include_closed=True
             )
+
+    def load_positions_for_round(
+        self, round_id: str, *, include_closed: bool = True
+    ) -> list[GridPositionRow]:
+        """加载某轮次的仓位（默认含已归档）"""
+        with self._engine.connect() as conn:
+            return queries.select_positions_by_round(
+                conn, round_id=round_id, include_closed=include_closed
+            )
+
+    def load_current_round(self, strategy_key: str) -> StrategyRoundRow | None:
+        """当前未结束轮次（running / closing）"""
+        with self._engine.connect() as conn:
+            return queries.select_current_round(conn, strategy_key)
+
+    def load_round(self, round_id: str) -> StrategyRoundRow | None:
+        """按轮次号加载"""
+        with self._engine.connect() as conn:
+            return queries.select_round(conn, round_id)
+
+    def load_rounds(
+        self, strategy_key: str, *, limit: int = 20, offset: int = 0
+    ) -> list[StrategyRoundRow]:
+        """轮次分页（序号倒序）"""
+        with self._engine.connect() as conn:
+            return queries.select_rounds(
+                conn, strategy_key=strategy_key, limit=limit, offset=offset
+            )
+
+    def next_round_seq(self, strategy_key: str) -> int:
+        """策略内下一个轮次序号（从 1 开始）"""
+        with self._engine.connect() as conn:
+            value = conn.execute(
+                select(func.max(schema.strategy_rounds.c.seq)).where(
+                    schema.strategy_rounds.c.strategy_key == strategy_key
+                )
+            ).scalar_one_or_none()
+        return int(value or 0) + 1
 
     def load_orders_for_positions(self, position_ids: list[str]) -> list[OrderRecord]:
         """加载若干逻辑仓位的全部订单行（按 created_at, rowid 排序; 空列表返回 []）"""

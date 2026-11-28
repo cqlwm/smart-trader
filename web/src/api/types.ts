@@ -11,6 +11,66 @@ export type PositionCloseReason =
   | "entry_discarded"
   | "abandoned";
 
+export type RoundStatus = "running" | "closing" | "closed";
+export type RoundCloseReason =
+  | "goal_reached"
+  | "manual_close"
+  | "max_order_stop_loss"
+  | "external_reconciled"
+  | "abandoned";
+
+export type ExchangeName = "binance";
+export type ExchangeAccountType = "live" | "demo" | "paper";
+export type ExchangeAccountStatus = "unvalidated" | "valid" | "invalid";
+
+export interface ExchangeAccountView {
+  id: string;
+  name: string;
+  exchange: ExchangeName;
+  account_type: ExchangeAccountType;
+  api_key_hint: string;
+  enabled: boolean;
+  status: ExchangeAccountStatus;
+  last_validated_at: string | null;
+  validation_error: string | null;
+  paper_initial_balance: number;
+  paper_fee_rate: number;
+  paper_slippage_rate: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExchangeAccountCreateRequest {
+  name: string;
+  exchange: ExchangeName;
+  account_type: ExchangeAccountType;
+  api_key: string | null;
+  api_secret: string | null;
+  paper_initial_balance: number;
+  paper_fee_rate: number;
+  paper_slippage_rate: number;
+  enabled: boolean;
+}
+
+export interface ExchangeAccountUpdateRequest {
+  expected_version: number;
+  name?: string;
+  api_key?: string | null;
+  api_secret?: string | null;
+  enabled?: boolean;
+  paper_initial_balance?: number;
+  paper_fee_rate?: number;
+  paper_slippage_rate?: number;
+}
+
+export interface ExchangeAccountTestView {
+  account_id: string;
+  status: ExchangeAccountStatus;
+  message: string | null;
+  checked_at: string;
+}
+
 export interface OrderView {
   order_id: string;
   grid_position_id: string;
@@ -38,6 +98,7 @@ export interface PositionView {
   phase: PositionPhase;
   active: boolean;
   closed_reason: PositionCloseReason | null;
+  round_id: string | null;
   quantity: number;
   price: number;
   entry_filled: number;
@@ -69,6 +130,31 @@ export interface PositionDetailView extends PositionView {
 
 export interface PositionPage {
   items: PositionView[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface RoundView {
+  id: string;
+  strategy_key: string;
+  seq: number;
+  status: RoundStatus;
+  close_reason: RoundCloseReason | null;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  max_loss: number;
+  target_amount: number;
+  progress: number | null;
+  started_at: string;
+  triggered_at: string | null;
+  closed_at: string | null;
+  updated_at: string;
+}
+
+export interface RoundPage {
+  items: RoundView[];
   total: number;
   limit: number;
   offset: number;
@@ -109,6 +195,7 @@ export interface PositionAckPage {
 
 export interface StrategySummaryView {
   strategy_key: string;
+  account_id: string | null;
   symbol: string;
   position_side: PositionSide;
   timeframe: string | null;
@@ -240,6 +327,7 @@ export type DisablePositionPolicy =
   | "abandon";
 
 export interface StrategyConfigPayload {
+  account_id: string;
   symbol: string;
   timeframe: string;
   data_source: DataSource;
@@ -263,6 +351,9 @@ export interface StrategyConfigPayload {
   fixed_rate_take_profit: boolean;
   take_profit_use_limit_order: boolean;
   fixed_take_profit_rate: number;
+  enable_round_take_profit: boolean;
+  round_profit_target_ratio: number;
+  round_min_profit_amount: number;
   place_order_behavior: PlaceOrderBehavior;
   enable_max_order_stop_loss: boolean;
   paused_after_stop_loss: boolean;

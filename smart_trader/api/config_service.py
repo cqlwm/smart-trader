@@ -14,6 +14,7 @@ from smart_trader.strategy.config_payload import StrategyConfigPayload
 
 # 创建后不可变的身份字段: 它们决定策略的账本归属、数据源与持仓方向语义
 _IMMUTABLE_FIELDS = (
+    "account_id",
     "symbol",
     "timeframe",
     "data_source",

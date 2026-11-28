@@ -696,6 +696,35 @@ a:focus-visible {
   background: var(--line);
 }
 
+.round-stat-grid {
+  margin-bottom: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.round-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.round-progress {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.round-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+  transition: width 0.4s ease;
+}
+
 .stat-card {
   position: relative;
   min-height: 128px;
@@ -1672,6 +1701,14 @@ a:focus-visible {
 
 .config-behavior-body .config-field {
   max-width: 220px;
+}
+
+.config-hint {
+  margin: 0;
+  max-width: 520px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-faint);
 }
 
 .config-field {

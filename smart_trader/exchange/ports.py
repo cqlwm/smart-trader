@@ -59,7 +59,14 @@ class AccountPort(ABC):
     def positions(self, symbol: Symbol | None = None) -> list[Position]: ...
 
 
-class Exchange(MarketDataPort, TradingPort, AccountPort):
+class TradingAccountPort(TradingPort, AccountPort):
+    """交易 + 账户（不需要行情的组合端口）
+
+    多账户场景下行情由独立的公共行情端口提供，账户只负责交易与账户查询。
+    """
+
+
+class Exchange(TradingAccountPort, MarketDataPort):
     """完整交易所能力 = 行情 + 交易 + 账户
 
     供装配层（bootstrap / template / demo）持有; 业务模块仍按需依赖单一端口。

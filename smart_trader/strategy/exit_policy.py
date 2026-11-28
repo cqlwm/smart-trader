@@ -89,6 +89,27 @@ class ForceExitPolicy(ExitPolicy):
         return ExitDecision()
 
 
+class RoundExitPolicy(ExitPolicy):
+    """轮次收尾: `closing` 轮次对全部有敞口/存活订单的仓位强制离场
+
+    轮次目标达成 / 手动全平 / 达到上限止损 / 外部对账清仓都会把轮次置为
+    `closing`。本策略只读轮次状态, 不判断目标是否仍然满足（目标一旦触发即锁存）。
+    零敞口且无存活订单的空仓位跳过, 避免每根 K 线产生无单可下的强制离场日志。
+
+    @param trigger 回调: 轮次是否处于 closing
+    """
+
+    def __init__(self, trigger: Callable[[], bool]) -> None:
+        self._trigger = trigger
+
+    def evaluate(self, position: GridPosition, ctx: ExitContext) -> ExitDecision:
+        if not self._trigger():
+            return ExitDecision()
+        if position.quantity <= 0 and not position.has_live_orders:
+            return ExitDecision()
+        return ExitDecision(should_exit=True, force=True)
+
+
 class StopLossPolicy(ExitPolicy):
     """仓位自身止损
 

@@ -7,9 +7,13 @@
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 
-from smart_trader.model import OrderStatus
+from smart_trader.model import OrderStatus, RoundStatus
 from smart_trader.storage import schema
-from smart_trader.storage.records import GridPositionRow, OrderRecord
+from smart_trader.storage.records import (
+    GridPositionRow,
+    OrderRecord,
+    StrategyRoundRow,
+)
 
 
 def select_positions(
@@ -161,3 +165,82 @@ def select_strategy_keys(conn: Connection) -> list[str]:
         .order_by(schema.grid_positions.c.strategy_key)
     )
     return [str(row[0]) for row in conn.execute(stmt).all()]
+
+
+def select_positions_by_round(
+    conn: Connection, *, round_id: str, include_closed: bool
+) -> list[GridPositionRow]:
+    """某个轮次的仓位行; 默认含归档（轮次账务必须覆盖已归档层）"""
+    stmt = select(schema.grid_positions).where(
+        schema.grid_positions.c.round_id == round_id
+    )
+    if not include_closed:
+        stmt = stmt.where(schema.grid_positions.c.active == 1)
+    stmt = stmt.order_by(text("rowid"))
+    rows = conn.execute(stmt).mappings().all()
+    return [GridPositionRow.model_validate(dict(row)) for row in rows]
+
+
+def select_round(conn: Connection, round_id: str) -> StrategyRoundRow | None:
+    """按轮次号加载; 不存在返回 None"""
+    row = (
+        conn.execute(
+            select(schema.strategy_rounds).where(
+                schema.strategy_rounds.c.id == round_id
+            )
+        )
+        .mappings()
+        .first()
+    )
+    return None if row is None else StrategyRoundRow.model_validate(dict(row))
+
+
+def select_current_round(
+    conn: Connection, strategy_key: str
+) -> StrategyRoundRow | None:
+    """当前未结束轮次（running / closing）; 多个时取序号最大者"""
+    row = (
+        conn.execute(
+            select(schema.strategy_rounds)
+            .where(
+                schema.strategy_rounds.c.strategy_key == strategy_key,
+                schema.strategy_rounds.c.status != RoundStatus.CLOSED.value,
+            )
+            .order_by(schema.strategy_rounds.c.seq.desc())
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    return None if row is None else StrategyRoundRow.model_validate(dict(row))
+
+
+def select_rounds(
+    conn: Connection,
+    *,
+    strategy_key: str | None,
+    limit: int,
+    offset: int,
+) -> list[StrategyRoundRow]:
+    """轮次分页: 序号倒序, 当前轮在最前"""
+    stmt = select(schema.strategy_rounds)
+    if strategy_key is not None:
+        stmt = stmt.where(schema.strategy_rounds.c.strategy_key == strategy_key)
+    stmt = (
+        stmt.order_by(
+            schema.strategy_rounds.c.seq.desc(), text("rowid DESC")
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = conn.execute(stmt).mappings().all()
+    return [StrategyRoundRow.model_validate(dict(row)) for row in rows]
+
+
+def count_rounds(conn: Connection, *, strategy_key: str | None) -> int:
+    """与 select_rounds 同口径的轮次总数"""
+    stmt = select(func.count()).select_from(schema.strategy_rounds)
+    if strategy_key is not None:
+        stmt = stmt.where(schema.strategy_rounds.c.strategy_key == strategy_key)
+    total = conn.execute(stmt).scalar_one()
+    return int(total)

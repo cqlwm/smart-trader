@@ -6,6 +6,10 @@ import type {
   CommandPage,
   CommandView,
   DisablePositionPolicy,
+  ExchangeAccountCreateRequest,
+  ExchangeAccountTestView,
+  ExchangeAccountUpdateRequest,
+  ExchangeAccountView,
   HealthView,
   MarketChartView,
   OrderPage,
@@ -15,6 +19,7 @@ import type {
   PositionAckView,
   PositionPage,
   PositionView,
+  RoundPage,
   StrategyConfigCreateRequest,
   StrategyConfigPayload,
   StrategyConfigUpdateRequest,
@@ -93,6 +98,26 @@ export function usePositionDetail(positionId: string | null) {
     queryFn: () => apiGet<PositionDetailView>(`/api/positions/${positionId}`),
     enabled: positionId !== null,
     refetchInterval: REFRESH_MS,
+  });
+}
+
+export function useRounds(
+  strategyKey: string,
+  limit: number,
+  offset: number,
+  enabled = true,
+) {
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  return useQuery({
+    queryKey: ["rounds", strategyKey, limit, offset],
+    queryFn: () =>
+      apiGet<RoundPage>(
+        `/api/strategies/${encodeURIComponent(strategyKey)}/rounds?${params.toString()}`,
+      ),
+    refetchInterval: REFRESH_MS,
+    enabled: enabled && strategyKey !== "",
   });
 }
 
@@ -197,6 +222,58 @@ export function useConfigs() {
     queryKey: ["configs"],
     queryFn: () => apiGet<StrategyConfigView[]>("/api/configs"),
     refetchInterval: REFRESH_MS,
+  });
+}
+
+export function useExchangeAccounts() {
+  return useQuery({
+    queryKey: ["exchange-accounts"],
+    queryFn: () => apiGet<ExchangeAccountView[]>("/api/exchange-accounts"),
+    refetchInterval: REFRESH_MS,
+  });
+}
+
+export function useCreateExchangeAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ExchangeAccountCreateRequest) =>
+      apiPost<ExchangeAccountView>("/api/exchange-accounts", input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["exchange-accounts"] });
+    },
+  });
+}
+
+export interface UpdateExchangeAccountInput {
+  accountId: string;
+  body: ExchangeAccountUpdateRequest;
+}
+
+export function useUpdateExchangeAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateExchangeAccountInput) =>
+      apiPut<ExchangeAccountView>(
+        `/api/exchange-accounts/${encodeURIComponent(input.accountId)}`,
+        input.body,
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["exchange-accounts"] });
+    },
+  });
+}
+
+export function useTestExchangeAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (accountId: string) =>
+      apiPost<ExchangeAccountTestView>(
+        `/api/exchange-accounts/${encodeURIComponent(accountId)}/test`,
+        {},
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["exchange-accounts"] });
+    },
   });
 }
 

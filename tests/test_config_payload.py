@@ -363,3 +363,107 @@ def test_indicator_parameters_must_be_positive(field: str):
 
     with pytest.raises(ValueError):
         StrategyConfigPayload.model_validate(data)
+
+
+# ---- 轮次止盈 ----
+
+
+def test_round_take_profit_defaults_are_disabled():
+    """轮次止盈默认关闭: 存量配置行为不变"""
+    payload = StrategyConfigPayload()
+
+    assert payload.enable_round_take_profit is False
+    assert payload.round_profit_target_ratio == pytest.approx(2.0)
+    assert payload.round_min_profit_amount == pytest.approx(10.0)
+
+
+def test_account_id_defaults_to_default_and_roundtrips():
+    """账户默认 default, JSON 往返与策略配置物化保持一致"""
+    payload = StrategyConfigPayload()
+
+    assert payload.account_id == "default"
+
+    payload = StrategyConfigPayload(account_id="ACC123")
+    restored = StrategyConfigPayload.from_json(payload.to_json())
+    config = restored.to_strategy_config("acc_strategy")
+
+    assert restored.account_id == "ACC123"
+    assert config.account_id == "ACC123"
+
+
+def test_empty_account_id_is_rejected():
+    with pytest.raises(ValueError):
+        StrategyConfigPayload(account_id="")
+
+
+def test_round_take_profit_json_roundtrip():
+    """轮次参数可 JSON 往返并物化到策略配置"""
+    payload = StrategyConfigPayload(
+        entry_mode=EntryMode.TREND,
+        grid_spacing_rate=None,
+        trend_spacing_rate=0.0002,
+        enable_round_take_profit=True,
+        round_profit_target_ratio=3.0,
+        round_min_profit_amount=25.0,
+    )
+
+    restored = StrategyConfigPayload.from_json(payload.to_json())
+    config = restored.to_strategy_config("trend_round")
+
+    assert restored.enable_round_take_profit is True
+    assert config.enable_round_take_profit is True
+    assert config.round_profit_target_ratio == pytest.approx(3.0)
+    assert config.round_min_profit_amount == pytest.approx(25.0)
+
+
+def test_round_take_profit_rejected_in_grid_mode():
+    """轮次止盈当前只支持 trend 模式, 网格模式必须拒绝"""
+    with pytest.raises(ValueError, match="entry_mode=trend"):
+        StrategyConfigPayload(
+            entry_mode=EntryMode.GRID,
+            grid_spacing_rate=0.01,
+            enable_round_take_profit=True,
+        )
+
+
+def test_from_strategy_config_copies_round_fields():
+    """模板配置 → 载荷必须保留轮次参数"""
+    config = SignalGridStrategyConfig(
+        symbol=Symbol(base="doge", quote="usdt"),
+        timeframe="1m",
+        strategy_key="trend_round_copy",
+        entry_mode=EntryMode.TREND,
+        grid_spacing_rate=None,
+        trend_spacing_rate=0.0002,
+        enable_round_take_profit=True,
+        round_profit_target_ratio=2.5,
+        round_min_profit_amount=15.0,
+    )
+
+    payload = StrategyConfigPayload.from_strategy_config(
+        config, data_source=DataSource.WS
+    )
+
+    assert payload.enable_round_take_profit is True
+    assert payload.round_profit_target_ratio == pytest.approx(2.5)
+    assert payload.round_min_profit_amount == pytest.approx(15.0)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("round_profit_target_ratio", 0),
+        ("round_profit_target_ratio", -1),
+        ("round_min_profit_amount", -1),
+    ],
+)
+def test_round_take_profit_parameters_are_validated(field: str, value: float):
+    data = json.loads(StrategyConfigPayload().to_json())
+    data["entry_mode"] = "trend"
+    data["grid_spacing_rate"] = None
+    data["trend_spacing_rate"] = 0.0002
+    data["enable_round_take_profit"] = True
+    data[field] = value
+
+    with pytest.raises(ValueError):
+        StrategyConfigPayload.model_validate(data)

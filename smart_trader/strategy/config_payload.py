@@ -38,7 +38,8 @@ class StrategyConfigPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # 身份 / 数据源
+    # 账户 / 数据源
+    account_id: str = Field(default="default", min_length=1)
     symbol: str = "DOGE/USDT"
     timeframe: str = Field(default="1m", min_length=1)
     data_source: DataSource = DataSource.WS
@@ -74,6 +75,11 @@ class StrategyConfigPayload(BaseModel):
     take_profit_use_limit_order: bool = False
     fixed_take_profit_rate: float = 0.006
 
+    # 轮次止盈（仅 trend 模式）
+    enable_round_take_profit: bool = False
+    round_profit_target_ratio: float = Field(default=2.0, gt=0)
+    round_min_profit_amount: float = Field(default=10.0, ge=0)
+
     # 执行
     place_order_behavior: PlaceOrderBehavior = PlaceOrderBehavior.CHASER_OPEN
 
@@ -103,6 +109,13 @@ class StrategyConfigPayload(BaseModel):
         )
         return self
 
+    @model_validator(mode="after")
+    def _require_trend_for_round_take_profit(self) -> "StrategyConfigPayload":
+        """轮次止盈当前只支持趋势模式"""
+        if self.enable_round_take_profit and self.entry_mode is not EntryMode.TREND:
+            raise ValueError("enable_round_take_profit 仅支持 entry_mode=trend")
+        return self
+
     def to_strategy_config(self, strategy_key: str) -> SignalGridStrategyConfig:
         """物化为策略配置; 键由配置行的主键提供"""
         if not strategy_key:
@@ -119,6 +132,7 @@ class StrategyConfigPayload(BaseModel):
         return SignalGridStrategyConfig(
             symbol=Symbol.from_ccxt(self.symbol),
             timeframe=self.timeframe,
+            account_id=self.account_id,
             position_side=self.position_side,
             master_side=self.master_side,
             per_order_amount=self.per_order_amount,
@@ -139,6 +153,9 @@ class StrategyConfigPayload(BaseModel):
             fixed_rate_take_profit=self.fixed_rate_take_profit,
             take_profit_use_limit_order=self.take_profit_use_limit_order,
             fixed_take_profit_rate=self.fixed_take_profit_rate,
+            enable_round_take_profit=self.enable_round_take_profit,
+            round_profit_target_ratio=self.round_profit_target_ratio,
+            round_min_profit_amount=self.round_min_profit_amount,
             place_order_behavior=self.place_order_behavior,
             strategy_key=strategy_key,
             enable_max_order_stop_loss=self.enable_max_order_stop_loss,
@@ -187,6 +204,7 @@ class StrategyConfigPayload(BaseModel):
                 "InvertedSignal(AlphaTrendSignal) 或 None"
             )
         return cls(
+            account_id=config.account_id,
             symbol=config.symbol.ccxt(),
             timeframe=config.timeframe,
             data_source=data_source,
@@ -212,6 +230,9 @@ class StrategyConfigPayload(BaseModel):
             fixed_rate_take_profit=config.fixed_rate_take_profit,
             take_profit_use_limit_order=config.take_profit_use_limit_order,
             fixed_take_profit_rate=config.fixed_take_profit_rate,
+            enable_round_take_profit=config.enable_round_take_profit,
+            round_profit_target_ratio=config.round_profit_target_ratio,
+            round_min_profit_amount=config.round_min_profit_amount,
             place_order_behavior=config.place_order_behavior,
             enable_max_order_stop_loss=config.enable_max_order_stop_loss,
             paused_after_stop_loss=config.paused_after_stop_loss,

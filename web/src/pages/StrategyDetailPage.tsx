@@ -8,15 +8,18 @@ import {
   useConfig,
   useDisableStrategy,
   useEnableStrategy,
+  useExchangeAccounts,
   useMarketChart,
   useOrders,
   usePositions,
+  useRounds,
   useStrategies,
   useSubmitCommand,
   useUpdateConfig,
 } from "../api/hooks";
 import type {
   DisablePositionPolicy,
+  ExchangeAccountView,
   PositionView,
   StrategyConfigPayload,
   StrategyConfigView,
@@ -31,6 +34,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MarketChart } from "../components/MarketChart";
 import { OrderTable } from "../components/OrderTable";
 import { PositionTable } from "../components/PositionTable";
+import { RoundTable } from "../components/RoundTable";
 import {
   EmptyState,
   ErrorPanel,
@@ -41,10 +45,11 @@ import {
 } from "../components/ui";
 import { formatNumber, formatSigned, formatUtc } from "../utils/format";
 
-type Tab = "config" | "positions" | "archived" | "orders" | "market";
+type Tab = "config" | "rounds" | "positions" | "archived" | "orders" | "market";
 
 const TABS: { value: Tab; label: string }[] = [
   { value: "config", label: "配置" },
+  { value: "rounds", label: "轮次" },
   { value: "positions", label: "持仓" },
   { value: "archived", label: "归档" },
   { value: "orders", label: "订单" },
@@ -52,6 +57,7 @@ const TABS: { value: Tab; label: string }[] = [
 ];
 
 const ARCHIVE_PAGE_SIZE = 20;
+const ROUND_PAGE_SIZE = 20;
 
 const DISABLE_POLICY_OPTIONS: {
   value: DisablePositionPolicy;
@@ -97,17 +103,25 @@ export function StrategyDetailPage() {
 
   const config = useConfig(strategyKey);
   const strategies = useStrategies();
+  const exchangeAccounts = useExchangeAccounts();
   const submitCommand = useSubmitCommand();
   const disableStrategy = useDisableStrategy();
   const enableStrategy = useEnableStrategy();
   const positions = usePositions(strategyKey, false);
   const [tab, setTab] = useState<Tab>("config");
   const [archiveOffset, setArchiveOffset] = useState(0);
+  const [roundOffset, setRoundOffset] = useState(0);
   const archived = useArchivedPositions(
     strategyKey,
     ARCHIVE_PAGE_SIZE,
     archiveOffset,
     tab === "archived",
+  );
+  const rounds = useRounds(
+    strategyKey,
+    ROUND_PAGE_SIZE,
+    roundOffset,
+    tab === "rounds",
   );
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -119,6 +133,7 @@ export function StrategyDetailPage() {
   useEffect(() => {
     setTab("config");
     setArchiveOffset(0);
+    setRoundOffset(0);
     setNotice(null);
     setActionError(null);
     setDisableOpen(false);
@@ -129,6 +144,11 @@ export function StrategyDetailPage() {
     (item) => item.strategy_key === strategyKey,
   );
   const record = config.data;
+  const account = exchangeAccounts.data?.find(
+    (item) => item.id === record?.payload.account_id,
+  );
+  const accountLabel =
+    account?.name ?? record?.payload.account_id ?? "—";
 
   if (!strategyKey) {
     return <EmptyState title="缺少策略键" hint="请从策略列表进入详情。" />;
@@ -245,7 +265,7 @@ export function StrategyDetailPage() {
       <PageHeader
         kicker="02 / STRATEGY"
         title={record.strategy_key}
-        description={`${record.payload.symbol} · ${record.payload.timeframe} · ${record.payload.position_side.toUpperCase()} · ${record.payload.data_source.toUpperCase()}`}
+        description={`${record.payload.symbol} · ${record.payload.timeframe} · ${record.payload.position_side.toUpperCase()} · 账户 ${accountLabel} · ${record.payload.data_source.toUpperCase()}`}
         meta={`v${record.version} · ${formatUtc(record.updated_at)} UTC`}
         actions={
           <div className="config-head-actions">
@@ -376,11 +396,74 @@ export function StrategyDetailPage() {
         <ConfigPanel
           key={`${record.strategy_key}-v${record.version}`}
           config={record}
+          accounts={exchangeAccounts.data ?? []}
           onSaved={(message) => {
             setNotice(message);
             setActionError(null);
           }}
         />
+      ) : null}
+
+      {tab === "rounds" ? (
+        <>
+          {rounds.isPending ? <LoadingBlock label="读取轮次" /> : null}
+          {rounds.isError ? (
+            <ErrorPanel
+              message={messageOf(rounds.error)}
+              onRetry={() => {
+                void rounds.refetch();
+              }}
+            />
+          ) : null}
+          {rounds.data ? (
+            <>
+              <RoundTable
+                rounds={rounds.data.items}
+                emptyTitle="没有轮次记录"
+                emptyHint="策略启动后会自动创建第一个执行轮次。"
+              />
+              <div className="pagination">
+                <span className="mono dim">
+                  OFFSET {roundOffset} · LIMIT {ROUND_PAGE_SIZE}
+                </span>
+                <div className="pagination-controls">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={roundOffset === 0}
+                    onClick={() =>
+                      setRoundOffset(
+                        Math.max(0, roundOffset - ROUND_PAGE_SIZE),
+                      )
+                    }
+                  >
+                    上一页
+                  </button>
+                  <span className="mono">
+                    {Math.floor(roundOffset / ROUND_PAGE_SIZE) + 1} /{" "}
+                    {Math.max(
+                      1,
+                      Math.ceil(rounds.data.total / ROUND_PAGE_SIZE),
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={
+                      roundOffset + ROUND_PAGE_SIZE >= rounds.data.total
+                    }
+                    onClick={() =>
+                      setRoundOffset(roundOffset + ROUND_PAGE_SIZE)
+                    }
+                  >
+                    下一页
+                  </button>
+                </div>
+                <span className="mono dim">{rounds.data.total} ROUNDS</span>
+              </div>
+            </>
+          ) : null}
+        </>
       ) : null}
 
       {tab === "positions" ? (
@@ -670,9 +753,11 @@ function StatusItem({
 
 function ConfigPanel({
   config,
+  accounts,
   onSaved,
 }: {
   config: StrategyConfigView;
+  accounts: ExchangeAccountView[];
   onSaved: (message: string) => void;
 }) {
   const updateConfig = useUpdateConfig();
@@ -715,6 +800,7 @@ function ConfigPanel({
   return (
     <ConfigEditor
       editor={editor}
+      accounts={accounts}
       formError={formError}
       saving={updateConfig.isPending}
       onPatch={patch}

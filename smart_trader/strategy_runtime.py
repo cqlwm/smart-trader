@@ -21,10 +21,12 @@ from smart_trader.data_event_loop import (
     DataEventLoop,
     TimerDataEventLoop,
 )
-from smart_trader.exchange.ports import Exchange, MarketDataPort
+from smart_trader.exchange.ports import MarketDataPort, TradingAccountPort
+from smart_trader.market_provider import MarketDataProvider
 from smart_trader.model import (
     DataSource,
     DisablePositionPolicy,
+    Kline,
     StrategyLifecycle,
     Symbol,
 )
@@ -47,6 +49,8 @@ logger = log.getLogger(__name__)
 WsLoopFactory = Callable[[list[str]], DataEventLoop]
 TimerLoopFactory = Callable[[list[tuple[Symbol, str]], MarketDataPort], DataEventLoop]
 ConfigsProvider = Callable[[], list[StrategyConfigRecord]]
+ExchangeResolver = Callable[[str], TradingAccountPort]
+KlineObserver = Callable[[Kline], None]
 
 _LOOP_JOIN_TIMEOUT = 5.0
 
@@ -70,22 +74,25 @@ class _RunningStrategy:
     data_source: DataSource
     version: int
     payload: str
-    # 交易所仓位归属键: (symbol, position_side); 同一账户同一方向只允许一个策略
-    conflict_key: tuple[str, str]
+    # 交易所仓位归属键: (account_id, symbol, position_side)
+    conflict_key: tuple[str, str, str]
 
 
-def _conflict_key(payload: StrategyConfigPayload) -> tuple[str, str]:
-    return (payload.symbol, payload.position_side.value)
+def _conflict_key(payload: StrategyConfigPayload) -> tuple[str, str, str]:
+    """账户内 (symbol, position_side) 唯一; 不同账户可并行同一方向"""
+    return (payload.account_id, payload.symbol, payload.position_side.value)
 
 
 class StrategyRuntime:
     """按配置装配策略任务与事件循环, 并管理其生命周期
 
     @param records 策略配置行（是否启用、data_source 均由行自身决定）
-    @param exchange_factory 交易所构造入口; 仅在存在启用配置时调用
+    @param exchange_for 按 account_id 解析交易/账户端口
+    @param market_provider 公共行情惰性提供者（策略与 Timer 循环共享）
     @param journal 账本（策略恢复活跃仓位）
     @param command_store 控制命令仓储
     @param registry 运行态心跳
+    @param kline_observers 完成 K 线观察者（模拟盘撮合）
     @param configs_provider 配置读取入口（通常是 `ConfigStore.list`）;
         提供后启用配置热新增 / 调参热更新
     @param lifecycle_store 配置写入入口; 提供后由运行时推进停用流程
@@ -96,11 +103,13 @@ class StrategyRuntime:
         self,
         records: Iterable[StrategyConfigRecord],
         *,
-        exchange_factory: Callable[[], Exchange],
+        exchange_for: ExchangeResolver,
+        market_provider: MarketDataProvider,
         journal: OrderJournal,
         command_store: CommandStore,
         registry: RuntimeRegistry,
         poll_interval: float = 2.0,
+        kline_observers: Iterable[KlineObserver] = (),
         configs_provider: ConfigsProvider | None = None,
         lifecycle_store: ConfigStore | None = None,
         config_poll_interval: float = 2.0,
@@ -108,7 +117,9 @@ class StrategyRuntime:
         timer_loop_factory: TimerLoopFactory = _create_timer_loop,
     ) -> None:
         self._records = list(records)
-        self._exchange_factory = exchange_factory
+        self._exchange_for = exchange_for
+        self._market_provider = market_provider
+        self._kline_observers = list(kline_observers)
         self._journal = journal
         self._command_store = command_store
         self._registry = registry
@@ -128,14 +139,12 @@ class StrategyRuntime:
         self._supervisor_thread: threading.Thread | None = None
         self._supervisor_stop = threading.Event()
         self._sync_lock = threading.Lock()
-        self._exchange: Exchange | None = None
-        self._exchange_failure_signature: tuple[tuple[str, int], ...] | None = None
         # 构造失败 / 需要重启的配置版本: 避免轮询线程每轮重复日志与重试
         self._failed_versions: dict[str, int] = {}
         self._restart_notified: dict[str, int] = {}
         # 停用流程里的一次性动作（request_close_all / abandon）只执行一次
         self._disable_action_done: set[str] = set()
-        # 已告警过的 symbol+方向冲突: 阻塞策略 -> (占用者, 版本), 避免每轮轮询刷屏
+        # 已告警过的账户内 symbol+方向冲突: 阻塞策略 -> (占用者, 版本)
         self._conflict_reported: dict[str, tuple[str, int]] = {}
 
     def start(self) -> None:
@@ -164,20 +173,8 @@ class StrategyRuntime:
             return
 
         try:
-            exchange = self._exchange_factory()
-            self._exchange = exchange
-            ws_tasks = build_strategy_tasks(
-                enabled,
-                data_source=DataSource.WS,
-                exchange=exchange,
-                journal=self._journal,
-            )
-            timer_tasks = build_strategy_tasks(
-                enabled,
-                data_source=DataSource.TIMER,
-                exchange=exchange,
-                journal=self._journal,
-            )
+            ws_tasks = self._build_tasks_safely(enabled, DataSource.WS)
+            timer_tasks = self._build_tasks_safely(enabled, DataSource.TIMER)
             tasks = ws_tasks + timer_tasks
             if not tasks:
                 logger.warning("没有可启动的策略任务, 控制台以只读模式启动")
@@ -198,7 +195,7 @@ class StrategyRuntime:
                 self._loops_by_source[DataSource.WS] = ws_loop
             if timer_tasks:
                 timer_loop = self._timer_loop_factory(
-                    _timer_subscriptions(timer_tasks), exchange
+                    _timer_subscriptions(timer_tasks), self._market()
                 )
                 self._start_loop("timer-event-loop", timer_loop, timer_tasks)
                 self._loops_by_source[DataSource.TIMER] = timer_loop
@@ -252,11 +249,8 @@ class StrategyRuntime:
                 if record.strategy_key not in self._running
                 and self._failed_versions.get(record.strategy_key) != record.version
             ]
-            if pending:
-                exchange = self._exchange_for(loadable)
-                if exchange is not None:
-                    for record in pending:
-                        self._add_strategy(record, exchange)
+            for record in pending:
+                self._add_strategy(record)
             for key, running in list(self._running.items()):
                 record = current.get(key)
                 if record is None:
@@ -269,13 +263,13 @@ class StrategyRuntime:
     def _drop_conflicting_records(
         self, records: list[StrategyConfigRecord]
     ) -> list[StrategyConfigRecord]:
-        """按 (symbol, position_side) 去重: 同一账户同一方向只保留先到的策略
+        """按 (account_id, symbol, position_side) 去重
 
-        交易所持仓是 symbol+方向维度的净持仓, 不按 strategy_key 隔离;
+        同一账户同一方向的交易所净持仓不按 strategy_key 隔离；
         两个策略同方向并行会互相把对方的成交对账成"外部平仓"。
-        无效载荷保留给装配器报错, 不在本方法吞掉。
+        不同账户互不影响。无效载荷保留给装配器报错, 不在本方法吞掉。
         """
-        claimed: dict[tuple[str, str], str] = {}
+        claimed: dict[tuple[str, str, str], str] = {}
         kept: list[StrategyConfigRecord] = []
         for record in records:
             try:
@@ -301,9 +295,9 @@ class StrategyRuntime:
         return kept
 
     def _conflict_owner(
-        self, conflict: tuple[str, str], key: str
+        self, conflict: tuple[str, str, str], key: str
     ) -> str | None:
-        """返回已占用该 symbol+方向的运行中策略 key
+        """返回已占用该账户内 symbol+方向的运行中策略 key
 
         暂停且已无持仓的策略不占用交易所仓位, 允许同方向策略接管;
         运行中或仍有持仓的暂停策略仍视为占用。
@@ -330,46 +324,66 @@ class StrategyRuntime:
         self,
         record: StrategyConfigRecord,
         owner: str,
-        conflict: tuple[str, str],
+        conflict: tuple[str, str, str],
     ) -> None:
-        """记录并告警 symbol+方向冲突; 同一占用者/版本只告警一次"""
+        """记录并告警账户内 symbol+方向冲突; 同一占用者/版本只告警一次"""
         signature = (owner, record.version)
         if self._conflict_reported.get(record.strategy_key) == signature:
             return
         self._conflict_reported[record.strategy_key] = signature
         logger.error(
-            "同一账户同一方向只允许一个策略: %s %s; "
+            "同一账户同一方向只允许一个策略: account=%s %s %s; "
             "策略 %s 与运行中的 %s 冲突, 已跳过 %s。"
-            "请关闭其中一个策略或使用独立子账户",
+            "请关闭其中一个策略、换账户或使用独立子账户",
             conflict[0],
             conflict[1],
+            conflict[2],
             record.strategy_key,
             owner,
             record.strategy_key,
         )
 
-    def _exchange_for(
-        self, enabled: list[StrategyConfigRecord]
-    ) -> Exchange | None:
-        """按需构造交易所; 同一配置集合构造失败只告警一次"""
-        signature = tuple(
-            sorted((record.strategy_key, record.version) for record in enabled)
-        )
-        if self._exchange_failure_signature == signature:
-            return None
-        try:
-            if self._exchange is None:
-                self._exchange = self._exchange_factory()
-        except Exception:
-            logger.exception("交易所构造失败, 热加载暂停; 配置变化后重试")
-            self._exchange_failure_signature = signature
-            return None
-        self._exchange_failure_signature = None
-        return self._exchange
+    def _market(self) -> MarketDataPort:
+        """共享公共行情; 首次使用时才触网, 失败由调用方隔离"""
+        return self._market_provider.get()
 
-    def _add_strategy(
-        self, record: StrategyConfigRecord, exchange: Exchange
-    ) -> None:
+    def _build_tasks_safely(
+        self, records: list[StrategyConfigRecord], data_source: DataSource
+    ) -> list[StrategyTask]:
+        """按记录逐条装配; 单账户/单策略失败不拖垮其他策略"""
+        tasks: list[StrategyTask] = []
+        for record in records:
+            try:
+                built = build_strategy_tasks(
+                    [record],
+                    data_source=data_source,
+                    exchange_for=self._exchange_for,
+                    market=self._market(),
+                    journal=self._journal,
+                )
+            except Exception:
+                self._failed_versions[record.strategy_key] = record.version
+                logger.exception(
+                    "策略装配失败: %s (v%s, account=%s)",
+                    record.strategy_key,
+                    record.version,
+                    self._payload_account_id(record),
+                )
+                continue
+            if not built:
+                # 数据源不匹配 / 未启用不是失败; 真正的异常在上面的 except 中记录
+                continue
+            tasks.extend(built)
+        return tasks
+
+    @staticmethod
+    def _payload_account_id(record: StrategyConfigRecord) -> str:
+        try:
+            return StrategyConfigPayload.from_json(record.payload).account_id
+        except (ValueError, TypeError):
+            return "?"
+
+    def _add_strategy(self, record: StrategyConfigRecord) -> None:
         key = record.strategy_key
         try:
             payload = StrategyConfigPayload.from_json(record.payload)
@@ -385,7 +399,8 @@ class StrategyRuntime:
             tasks = build_strategy_tasks(
                 [record],
                 data_source=payload.data_source,
-                exchange=exchange,
+                exchange_for=self._exchange_for,
+                market=self._market(),
                 journal=self._journal,
             )
             if not tasks:
@@ -393,14 +408,19 @@ class StrategyRuntime:
                 return
             task = tasks[0]
         except Exception:
-            logger.exception("策略热加载失败: %s (v%s)", key, record.version)
+            logger.exception(
+                "策略热加载失败: %s (v%s, account=%s)",
+                key,
+                record.version,
+                self._payload_account_id(record),
+            )
             self._failed_versions[key] = record.version
             return
 
         try:
             loop = self._loops_by_source.get(payload.data_source)
             if loop is None:
-                loop = self._create_loop(payload.data_source, task, exchange)
+                loop = self._create_loop(payload.data_source, task)
                 self._loops_by_source[payload.data_source] = loop
             else:
                 self._register_subscription(loop, task, payload.data_source)
@@ -421,21 +441,24 @@ class StrategyRuntime:
         self._conflict_reported.pop(key, None)
         self._register_command(task)
         logger.info(
-            "策略热新增: %s (v%s, %s)",
+            "策略热新增: %s (v%s, %s, account=%s)",
             key,
             record.version,
             payload.data_source.value,
+            payload.account_id,
         )
 
     def _create_loop(
-        self, data_source: DataSource, task: StrategyTask, exchange: Exchange
+        self, data_source: DataSource, task: StrategyTask
     ) -> DataEventLoop:
         """为新的 data_source 创建事件循环并启动守护线程"""
         if data_source is DataSource.WS:
             loop = self._ws_loop_factory(_ws_subscriptions([task]))
             name = "ws-event-loop"
         else:
-            loop = self._timer_loop_factory(_timer_subscriptions([task]), exchange)
+            loop = self._timer_loop_factory(
+                _timer_subscriptions([task]), self._market()
+            )
             name = "timer-event-loop"
         self._start_loop(name, loop, [task])
         return loop
@@ -511,7 +534,13 @@ class StrategyRuntime:
             return
         changed = [
             field
-            for field in ("symbol", "timeframe", "position_side", "master_side")
+            for field in (
+                "account_id",
+                "symbol",
+                "timeframe",
+                "position_side",
+                "master_side",
+            )
             if getattr(strategy.config, field) != getattr(new_config, field)
         ]
         if changed:
@@ -699,13 +728,13 @@ class StrategyRuntime:
         self._threads.clear()
         self._running.clear()
         self._loops_by_source.clear()
-        self._exchange = None
-        self._exchange_failure_signature = None
         self._started = False
 
     def _start_loop(
         self, name: str, loop: DataEventLoop, tasks: list[StrategyTask]
     ) -> None:
+        for observer in self._kline_observers:
+            loop.add_kline_observer(observer)
         for task in tasks:
             loop.add_task(task)
         self._loops.append(loop)
