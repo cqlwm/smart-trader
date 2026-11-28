@@ -593,6 +593,14 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 启用配置正常加载；其余以 `is_running=false` 启动。`disabled` 不加载。
 暂停/恢复命令会持久化 `desired_running`，重启后保持暂停意图。
 
+**删除（Step 41）**：仅 `lifecycle=disabled` 的配置允许删除，
+入口 `DELETE /configs/{key}?expected_version=N`（204）。
+版本与生命周期在同一条 SQL 中校验：非 disabled 返回 409，陈旧版本 409，缺失 404。
+删除只移除 `strategy_configs` 行；`orders` / `grid_positions` / `strategy_rounds`
+全部保留用于审计与轮次回看，删除后可用同一 `strategy_key` 重新创建。
+运行时在下一轮轮询发现配置消失后，从事件循环摘除任务、从 `CommandRunner`
+注销命令并刷新心跳，避免"删了配置但旧实例继续交易"。
+
 **热更新边界（Step 36）**：运行时每 2 秒读取配置表。新增启用配置热加载；
 现有配置版本变化且身份字段不变时，`SignalGridStrategy.apply_config` 原地更新参数、
 重建闸门 / 离场链，保留仓位、订单与信号状态。`symbol` / `timeframe` /
@@ -719,6 +727,8 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 - 创建/更新策略时必须存在且启用的账户；`default` 账户由迁移脚本从 `.env` 播种。
 - 交易所仓位冲突键由 `(symbol, position_side)` 变为
   `(account_id, symbol, position_side)`：不同账户可并行同一交易对同一方向。
+- 总览统计按账户分区，不提供跨账户合计：归属取配置的 `account_id`（不可变），
+  而不是运行态心跳；配置已删除但账本仍存在的策略进入「未归属」分区。
 - 账户被任一策略配置引用时**禁止停用**；改名/换密钥允许，但需重启 `run.py` 生效。
 
 ### 3. 内部模拟盘（paper）持久化表

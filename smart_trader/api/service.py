@@ -3,11 +3,13 @@
 派生量一律复用 `GridPosition` 的计算属性, 不在这里重写数量/均价/盈亏公式。
 """
 
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from typing import cast
 
 from smart_trader.api.schemas import (
+    AccountOverviewView,
     AlertView,
     OrderPage,
     OrderRole,
@@ -23,7 +25,9 @@ from smart_trader.api.schemas import (
     RoundView,
     StrategySummaryView,
 )
+from smart_trader.exchange.accounts import ExchangeAccount
 from smart_trader.model import (
+    ExchangeAccountType,
     OrderSide,
     OrderStatus,
     PositionAckStatus,
@@ -348,10 +352,26 @@ def ack_view(record: PositionAckRecord | None) -> PositionAckView | None:
     )
 
 
+def _account_id_for(
+    strategy_key: str,
+    runtime_info: StrategyRuntime | None,
+    account_by_key: Mapping[str, str] | None,
+) -> str | None:
+    """账户归属以配置为准; 运行态心跳只作兜底（离线策略仍需正确归属）"""
+    if account_by_key is not None:
+        mapped = account_by_key.get(strategy_key)
+        if mapped:
+            return mapped
+    if runtime_info is not None and runtime_info.account_id:
+        return runtime_info.account_id
+    return None
+
+
 def _summaries_from(
     positions: list[GridPosition],
     runtime: RuntimeSnapshot | None = None,
     acks: list[PositionAckRecord] | None = None,
+    account_by_key: Mapping[str, str] | None = None,
 ) -> list[StrategySummaryView]:
     grouped: dict[str, list[GridPosition]] = {}
     for position in positions:
@@ -383,10 +403,8 @@ def _summaries_from(
         summaries.append(
             StrategySummaryView(
                 strategy_key=strategy_key,
-                account_id=(
-                    runtime_info.account_id
-                    if runtime_info is not None and alive
-                    else None
+                account_id=_account_id_for(
+                    strategy_key, runtime_info, account_by_key
                 ),
                 symbol=(
                     runtime_info.symbol
@@ -443,7 +461,9 @@ def _summaries_from(
         summaries.append(
             StrategySummaryView(
                 strategy_key=strategy_key,
-                account_id=runtime_info.account_id or None,
+                account_id=_account_id_for(
+                    strategy_key, runtime_info, account_by_key
+                ),
                 symbol=runtime_info.symbol,
                 position_side=runtime_info.position_side,
                 timeframe=runtime_info.timeframe,
@@ -469,10 +489,14 @@ def list_strategy_summaries(
     reader: OrderJournalReader,
     runtime: RuntimeSnapshot | None = None,
     acks: list[PositionAckRecord] | None = None,
+    account_by_key: Mapping[str, str] | None = None,
 ) -> list[StrategySummaryView]:
     """按 strategy_key 聚合的策略摘要（账本 + 运行态心跳 + 人工仓位声明）"""
     return _summaries_from(
-        _load_positions(reader, include_closed=True), runtime, acks
+        _load_positions(reader, include_closed=True),
+        runtime,
+        acks,
+        account_by_key,
     )
 
 
@@ -673,38 +697,141 @@ def _runtime_alerts(
     return alerts
 
 
+_ACCOUNT_TYPE_ORDER = {
+    ExchangeAccountType.LIVE: 0,
+    ExchangeAccountType.DEMO: 1,
+    ExchangeAccountType.PAPER: 2,
+}
+
+
+def _account_sort_key(
+    account_id: str, account_meta: Mapping[str, ExchangeAccount]
+) -> tuple[int, str]:
+    """实盘 → Demo → 模拟 → 未知类型, 同类型按账户名称排序"""
+    account = account_meta.get(account_id)
+    rank = (
+        _ACCOUNT_TYPE_ORDER.get(account.account_type, 3)
+        if account is not None
+        else 3
+    )
+    return (rank, account.name if account is not None else account_id)
+
+
+def _account_section(
+    account_id: str | None,
+    strategies: list[StrategySummaryView],
+    alerts: list[AlertView],
+    account_meta: Mapping[str, ExchangeAccount],
+    active_pnl_by_key: Mapping[str, float],
+) -> AccountOverviewView:
+    account = account_meta.get(account_id) if account_id is not None else None
+    if account is not None:
+        name = account.name
+    elif account_id is None:
+        name = "未归属"
+    else:
+        name = account_id
+    return AccountOverviewView(
+        account_id=account_id,
+        account_name=name,
+        account_type=account.account_type if account is not None else None,
+        account_enabled=account.enabled if account is not None else None,
+        strategy_count=len(strategies),
+        active_position_count=sum(item.active_positions for item in strategies),
+        archived_position_count=sum(
+            item.archived_positions for item in strategies
+        ),
+        open_order_count=sum(item.open_orders for item in strategies),
+        unconfirmed_order_count=sum(
+            item.unconfirmed_orders for item in strategies
+        ),
+        realized_pnl_total=sum(item.realized_pnl for item in strategies),
+        realized_pnl_active=sum(
+            active_pnl_by_key.get(item.strategy_key, 0.0)
+            for item in strategies
+        ),
+        strategies=strategies,
+        alerts=alerts,
+    )
+
+
 def build_overview(
     reader: OrderJournalReader,
     runtime: RuntimeSnapshot | None = None,
     acks: list[PositionAckRecord] | None = None,
+    *,
+    account_by_key: Mapping[str, str] | None = None,
+    accounts: Sequence[ExchangeAccount] | None = None,
 ) -> OverviewView:
-    """全库聚合: 计数 / 盈亏 / 策略摘要 / 对账与未确认订单告警"""
+    """按账户分区聚合: 计数 / 盈亏 / 策略摘要 / 告警
+
+    @param account_by_key `strategy_key -> account_id`（来自策略配置）；
+        为空时退回运行态心跳的账户归属
+    @param accounts 账户元数据, 用于名称/类型/启用状态与排序
+    """
     positions = _load_positions(reader, include_closed=True)
     orders = [order for position in positions for order in position.orders]
     unconfirmed = [order for order in orders if order.status is None]
-    summaries = _summaries_from(positions, runtime, acks)
+    summaries = _summaries_from(
+        positions, runtime, acks, account_by_key
+    )
 
+    active_pnl_by_key: dict[str, float] = {}
+    for position in positions:
+        if not position.active:
+            continue
+        active_pnl_by_key[position.strategy_key] = (
+            active_pnl_by_key.get(position.strategy_key, 0.0)
+            + position.realized_pnl
+        )
+
+    account_meta = {account.id: account for account in (accounts or [])}
+    grouped: dict[str | None, list[StrategySummaryView]] = {}
+    for summary in summaries:
+        grouped.setdefault(summary.account_id, []).append(summary)
+
+    alerts = [
+        *_runtime_alerts(runtime, acks, datetime.now(UTC)),
+        *[_alert(order) for order in unconfirmed[:_UNCONFIRMED_ALERT_LIMIT]],
+    ]
+    account_of_key = {
+        summary.strategy_key: summary.account_id for summary in summaries
+    }
+    alerts_by_account: dict[str | None, list[AlertView]] = {}
+    for alert in alerts:
+        owner = (
+            account_of_key.get(alert.strategy_key)
+            if alert.strategy_key is not None
+            else None
+        )
+        alerts_by_account.setdefault(owner, []).append(alert)
+
+    account_ids = sorted(
+        (key for key in grouped if key is not None),
+        key=lambda key: _account_sort_key(key, account_meta),
+    )
+    sections = [
+        _account_section(
+            account_id,
+            grouped.get(account_id, []),
+            alerts_by_account.get(account_id, []),
+            account_meta,
+            active_pnl_by_key,
+        )
+        for account_id in account_ids
+    ]
+    unassigned = None
+    if None in grouped or None in alerts_by_account:
+        unassigned = _account_section(
+            None,
+            grouped.get(None, []),
+            alerts_by_account.get(None, []),
+            account_meta,
+            active_pnl_by_key,
+        )
     return OverviewView(
         generated_at=_now(),
-        strategy_count=len(summaries),
-        active_position_count=sum(1 for position in positions if position.active),
-        archived_position_count=sum(
-            1 for position in positions if not position.active
-        ),
-        open_order_count=sum(
-            1
-            for order in orders
-            if order.status is not None and order.status.is_open()
-        ),
-        unconfirmed_order_count=len(unconfirmed),
-        realized_pnl_total=sum(position.realized_pnl for position in positions),
-        realized_pnl_active=sum(
-            position.realized_pnl for position in positions if position.active
-        ),
-        strategies=summaries,
-        alerts=[
-            *_runtime_alerts(runtime, acks, datetime.now(UTC)),
-            *[_alert(order) for order in unconfirmed[:_UNCONFIRMED_ALERT_LIMIT]],
-        ],
+        accounts=sections,
+        unassigned=unassigned,
     )
 

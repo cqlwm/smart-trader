@@ -180,7 +180,9 @@ export function StrategiesPage() {
                   STRATEGIES · {rows.length} ROWS
                 </span>
               </div>
-              <span className="panel-note">点击策略键进入详情 · 停用代替删除</span>
+              <span className="panel-note">
+                点击策略键进入详情 · 已停用策略可在详情页删除
+              </span>
             </div>
 
             <div className="table-scroll">
@@ -322,7 +324,7 @@ export function StrategiesPage() {
 
       <p className="foot-note reveal">
         身份字段创建后不可修改；其余参数在详情页保存后自动热更新。
-        停用需重启策略进程生效，存在活跃仓位时禁止停用。
+        停用由运行时异步处置持仓；仅已停用的策略可删除，账本历史保留。
       </p>
     </>
   );

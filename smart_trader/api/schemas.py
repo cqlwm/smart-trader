@@ -198,8 +198,16 @@ class AlertView(ApiModel):
     created_at: str | None
 
 
-class OverviewView(ApiModel):
-    generated_at: str
+class AccountOverviewView(ApiModel):
+    """一个账户（或未归属分区）的统计与策略摘要
+
+    `account_id=None` 表示账本中的策略没有可解析的配置归属。
+    """
+
+    account_id: str | None
+    account_name: str
+    account_type: ExchangeAccountType | None = None
+    account_enabled: bool | None = None
     strategy_count: int
     active_position_count: int
     archived_position_count: int
@@ -209,6 +217,14 @@ class OverviewView(ApiModel):
     realized_pnl_active: float
     strategies: list[StrategySummaryView]
     alerts: list[AlertView]
+
+
+class OverviewView(ApiModel):
+    """总览: 按账户分区, 不提供跨账户合计"""
+
+    generated_at: str
+    accounts: list[AccountOverviewView]
+    unassigned: AccountOverviewView | None = None
 
 
 class OrderPage(ApiModel):

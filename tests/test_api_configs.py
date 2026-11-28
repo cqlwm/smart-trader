@@ -8,7 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smart_trader.api.app import create_app
-from smart_trader.model import OrderStatus
+from smart_trader.model import (
+    DisablePositionPolicy,
+    OrderStatus,
+    StrategyLifecycle,
+)
 from smart_trader.storage.command_store import CommandStore
 from smart_trader.storage.config_store import ConfigStore
 from smart_trader.storage.order_journal import OrderJournal
@@ -70,10 +74,16 @@ def client(
         yield instance
 
 
-def _create(client: TestClient, strategy_key: str = KEY, **payload: object):
+def _create(
+    client: TestClient,
+    strategy_key: str = KEY,
+    *,
+    enabled: bool = True,
+    **payload: object,
+):
     body: dict[str, object] = {
         "strategy_key": strategy_key,
-        "enabled": True,
+        "enabled": enabled,
         "payload": {"symbol": "DOGE/USDT", "timeframe": "1m", **payload},
     }
     return client.post("/api/configs", json=body)
@@ -442,10 +452,82 @@ def test_enable_resets_lifecycle(client: TestClient):
     assert body["version"] == 3
 
 
-def test_delete_config_is_not_allowed(client: TestClient):
+def test_delete_disabled_config_returns_204_and_removes_row(
+    client: TestClient,
+):
+    assert _create(client, enabled=False).status_code == 201
+
+    response = client.delete(f"/api/configs/{KEY}", params={"expected_version": 1})
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client.get(f"/api/configs/{KEY}").status_code == 404
+    assert client.get("/api/configs").json() == [], "删除后配置列表不得再出现"
+
+
+def test_delete_active_config_returns_409(client: TestClient):
     _create(client)
 
-    assert client.delete(f"/api/configs/{KEY}").status_code == 405
+    response = client.delete(f"/api/configs/{KEY}", params={"expected_version": 1})
+
+    assert response.status_code == 409
+    assert "停用" in cast(dict[str, Any], response.json())["detail"]
+    current = cast(dict[str, Any], client.get(f"/api/configs/{KEY}").json())
+    assert current["version"] == 1, "拒绝删除不得递增版本"
+
+
+def test_delete_guard_config_returns_409(
+    client: TestClient, configs: ConfigStore
+):
+    _create(client)
+    configs.request_disable(
+        KEY, policy=DisablePositionPolicy.KEEP, expected_version=1
+    )
+    configs.complete_disable(KEY, StrategyLifecycle.GUARD)
+
+    response = client.delete(f"/api/configs/{KEY}", params={"expected_version": 3})
+
+    assert response.status_code == 409, "守护态仍有仓位/挂单, 不得删除"
+
+
+def test_delete_stale_version_returns_409(client: TestClient):
+    _create(client, enabled=False)
+    _put(client, payload={"max_order": 9})
+
+    response = client.delete(f"/api/configs/{KEY}", params={"expected_version": 1})
+
+    assert response.status_code == 409
+    assert "版本冲突" in cast(dict[str, Any], response.json())["detail"]
+    assert client.get(f"/api/configs/{KEY}").status_code == 200
+
+
+def test_delete_unknown_key_returns_404(client: TestClient):
+    response = client.delete("/api/configs/missing", params={"expected_version": 1})
+
+    assert response.status_code == 404
+
+
+def test_delete_requires_expected_version(client: TestClient):
+    _create(client, enabled=False)
+
+    assert client.delete(f"/api/configs/{KEY}").status_code == 422
+    assert client.get(f"/api/configs/{KEY}").status_code == 200
+
+
+def test_delete_twice_returns_404(client: TestClient):
+    _create(client, enabled=False)
+    assert (
+        client.delete(
+            f"/api/configs/{KEY}", params={"expected_version": 1}
+        ).status_code
+        == 204
+    )
+
+    second = client.delete(
+        f"/api/configs/{KEY}", params={"expected_version": 1}
+    )
+
+    assert second.status_code == 404
 
 
 def test_configs_require_token(

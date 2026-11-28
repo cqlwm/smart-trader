@@ -180,6 +180,29 @@ def test_kline_observer_runs_and_failure_does_not_block_tasks(
     assert "K线观察者执行失败" in caplog.text
 
 
+def test_remove_task_stops_delivery_for_that_task_only():
+    """删除配置后摘除任务, 其余任务不受影响"""
+    removed, kept = RecordingTask("removed"), RecordingTask("kept")
+    loop = build_loop(removed, kept)
+    kline = make_kline()
+
+    assert loop.remove_task(removed) is True
+
+    loop.loop(kline)
+    drain(loop)
+
+    assert removed.received == [], "已移除的任务不得再收到 K 线"
+    assert kept.received == [kline]
+
+
+def test_remove_unknown_task_is_noop():
+    loop = build_loop()
+    task = RecordingTask("ghost")
+
+    assert loop.remove_task(task) is False
+    assert loop.tasks == []
+
+
 def test_kline_observer_is_not_registered_twice():
     """同一观察者重复注册只执行一次"""
     loop = build_loop()

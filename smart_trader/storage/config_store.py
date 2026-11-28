@@ -3,13 +3,14 @@
 - 只写 `strategy_configs`, 不碰账本表 / 命令表;
 - `version` 乐观锁: 更新必须携带 `expected_version`, 冲突抛
   `ConfigVersionConflictError`, 由 API 映射 409;
-- 无删除接口: `enabled=False` 即停用, 保留行以维持策略键与历史账本的关联;
+- 删除仅允许 `lifecycle=disabled`: 运行中的策略失去配置会继续交易, 必须先停用;
+  删除只移除配置行, 订单 / 仓位 / 轮次等账本行全部保留;
 - 表不存在时响亮报错并指向迁移脚本, 不在业务代码里自动建表。
 """
 
 from datetime import UTC, datetime
 
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
@@ -53,6 +54,19 @@ class ConfigKeyExistsError(ConfigStoreError):
             ErrorCode.CONFIG_KEY_EXISTS, f"策略配置已存在: {strategy_key}"
         )
         self.strategy_key = strategy_key
+
+
+class ConfigNotDeletableError(ConfigStoreError):
+    """仅完全停用的配置可删除"""
+
+    def __init__(self, strategy_key: str, lifecycle: str):
+        super().__init__(
+            ErrorCode.CONFIG_NOT_DELETABLE,
+            f"策略配置 {strategy_key} 当前生命周期为 {lifecycle}, "
+            "仅 disabled 可删除; 请先完成停用流程",
+        )
+        self.strategy_key = strategy_key
+        self.lifecycle = lifecycle
 
 
 class ConfigStore:
@@ -287,6 +301,37 @@ class ConfigStore:
             if result.rowcount != 1:
                 return None
         return self.get(key)
+
+    def delete(self, strategy_key: str, *, expected_version: int) -> None:
+        """删除已停用配置行; 版本与生命周期在同一条 DELETE 中校验
+
+        账本行不随配置删除, 保留审计与轮次回看; 删除后策略键可重新创建。
+        """
+        key = strategy_key.strip()
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                delete(schema.strategy_configs).where(
+                    schema.strategy_configs.c.strategy_key == key,
+                    schema.strategy_configs.c.version == expected_version,
+                    schema.strategy_configs.c.lifecycle
+                    == StrategyLifecycle.DISABLED.value,
+                )
+            )
+            if result.rowcount == 1:
+                return
+            row = conn.execute(
+                select(
+                    schema.strategy_configs.c.version,
+                    schema.strategy_configs.c.lifecycle,
+                ).where(schema.strategy_configs.c.strategy_key == key)
+            ).first()
+            if row is None:
+                raise ConfigNotFoundError(key)
+            if int(row.version) != expected_version:
+                raise ConfigVersionConflictError(
+                    key, expected_version, int(row.version)
+                )
+            raise ConfigNotDeletableError(key, str(row.lifecycle))
 
     @staticmethod
     def _raise_version_error(

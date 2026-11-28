@@ -10,7 +10,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -58,12 +66,14 @@ from smart_trader.api.schemas import (
     StrategySummaryView,
 )
 from smart_trader.exceptions import SmartTraderError
+from smart_trader.exchange.accounts import ExchangeAccount
 from smart_trader.market_provider import MarketDataProvider
 from smart_trader.model import CommandAction, OrderStatus, Symbol
 from smart_trader.runtime import RuntimeRegistry, RuntimeSnapshot
 from smart_trader.storage.command_store import CommandStore
 from smart_trader.storage.config_store import (
     ConfigKeyExistsError,
+    ConfigNotDeletableError,
     ConfigNotFoundError,
     ConfigStore,
     ConfigVersionConflictError,
@@ -160,6 +170,32 @@ def _require_account_store(request: Request) -> ExchangeAccountStore:
     return store
 
 
+def _account_by_key(request: Request) -> dict[str, str] | None:
+    """策略键 → 账户 ID; 配置是账户归属的事实来源
+
+    未注入配置存储时返回 None, 由服务层退回运行态心跳的归属。
+    """
+    store = cast(ConfigStore | None, request.app.state.configs)
+    if store is None:
+        return None
+    mapping: dict[str, str] = {}
+    for record in store.list():
+        try:
+            payload = StrategyConfigPayload.from_json(record.payload)
+        except (ValueError, TypeError):
+            continue
+        mapping[record.strategy_key] = payload.account_id
+    return mapping
+
+
+def _exchange_account_meta(request: Request) -> list[ExchangeAccount] | None:
+    """账户元数据（不含密钥）; 未注入账户存储时返回 None"""
+    store = _account_store(request)
+    if store is None:
+        return None
+    return [ExchangeAccount.from_row(row) for row in store.list()]
+
+
 def _ensure_account_usable(request: Request, account_id: str) -> None:
     """配置写入前校验账户存在且启用; 未注入账户存储时跳过"""
     store = _account_store(request)
@@ -203,17 +239,24 @@ def get_health(request: Request) -> HealthView:
 
 @router.get("/overview", response_model=OverviewView)
 def get_overview(request: Request) -> OverviewView:
-    """全库聚合与告警（账本 + 运行态心跳 + 人工仓位声明）"""
+    """按账户分区的聚合与告警（账本 + 配置归属 + 运行态心跳）"""
     return service.build_overview(
-        _reader(request), _runtime_snapshot(request), _active_acks(request)
+        _reader(request),
+        _runtime_snapshot(request),
+        _active_acks(request),
+        account_by_key=_account_by_key(request),
+        accounts=_exchange_account_meta(request),
     )
 
 
 @router.get("/strategies", response_model=list[StrategySummaryView])
 def get_strategies(request: Request) -> list[StrategySummaryView]:
-    """按 strategy_key 聚合的策略摘要（账本 + 运行态心跳 + 人工仓位声明）"""
+    """按 strategy_key 聚合的策略摘要（账本 + 配置归属 + 运行态心跳）"""
     return service.list_strategy_summaries(
-        _reader(request), _runtime_snapshot(request), _active_acks(request)
+        _reader(request),
+        _runtime_snapshot(request),
+        _active_acks(request),
+        _account_by_key(request),
     )
 
 
@@ -406,6 +449,26 @@ def update_config(
         ConfigFieldImmutableError,
     ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.delete("/configs/{strategy_key}", status_code=204)
+def delete_config(
+    request: Request,
+    strategy_key: str,
+    expected_version: Annotated[int, Query(ge=1)],
+) -> Response:
+    """删除已停用配置; 账本历史保留, 策略键可重新创建"""
+    try:
+        config_service.delete_config(
+            _config_store(request),
+            strategy_key,
+            expected_version=expected_version,
+        )
+    except ConfigNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ConfigVersionConflictError, ConfigNotDeletableError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
 
 
 @router.post(
@@ -686,7 +749,7 @@ def create_app(
         app.add_middleware(
             CORSMiddleware,
             allow_origins=list(cors_origins),
-            allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "Accept"],
             allow_credentials=False,
         )

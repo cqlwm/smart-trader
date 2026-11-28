@@ -471,7 +471,7 @@ WS / Timer 事件循环（守护线程），没有启用配置或装配失败时
 | 端点 | 返回 |
 | --- | --- |
 | `/api/health` | 服务时间 + 账本路径 + 结构校验状态 |
-| `/api/overview` | 策略数、仓位/订单计数、已实现盈亏、未确认订单告警 |
+| `/api/overview` | 按账户分区的策略数、仓位/订单计数、已实现盈亏、未确认订单告警（含未归属分区） |
 | `/api/strategies` | 按 `strategy_key` 聚合的策略摘要 |
 | `/api/positions?strategy_key=&include_closed=` | 逻辑仓位派生视图（数量/均价/phase/止损止盈线/待成交出场单） |
 | `/api/positions/archived?strategy_key=&limit=&offset=` | 归档仓位分页（`active=0`，按 `updated_at` 倒序；返回 `items/total/limit/offset`） |
@@ -484,6 +484,18 @@ WS / Timer 事件循环（守护线程），没有启用配置或装配失败时
 | `POST /api/exchange-accounts` | 新建账户（密钥只写不读） |
 | `PUT /api/exchange-accounts/{id}` | 更新名称 / 密钥 / 模拟盘参数 / 启用状态；密钥留空表示不改 |
 | `POST /api/exchange-accounts/{id}/test` | 连接测试并回写 `status` |
+
+**总览账户口径（Step 42）**：`/api/overview` 不再返回跨账户合计，
+响应结构为 `accounts: [AccountOverviewView]` + `unassigned`：
+
+- 账户归属以 `strategy_configs.payload.account_id` 为准（配置不可变），
+  运行态心跳只作兜底；离线 / 暂停 / 已停用策略仍能正确归属；
+- 账户名称、类型与启用状态取自 `exchange_accounts`，分区顺序为
+  `live → demo → paper → 未知类型`，同类型按账户名称排序；
+- 没有策略摘要的账户不生成分区；
+- 配置已删除但账本仍有历史策略时，`account_id` 为空，进入独立的
+  `unassigned` 分区，不混入任何真实账户；
+- 告警按 `strategy_key` 归属到对应分区；无法归属的告警进入 `unassigned`。
 
 **边界约束**：
 
@@ -584,8 +596,12 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
   `SignalGridStrategy.apply_config` 更新参数并重建闸门 / 离场策略链，
   保留仓位、订单与信号去重状态；
 - **不可变与重启**：`symbol` / `timeframe` / `position_side` / `master_side` /
-  `data_source` 创建后不可修改（API 409，前端编辑态禁用）；停用仍需重启
-  （不做运行中替换，避免孤立开放仓位与在途出场单）；启用未运行配置走热新增；
+  `data_source` 创建后不可修改（API 409，前端编辑态禁用）；停用 / 启用走生命周期
+  流程（运行时异步推进），不再要求重启；启用未运行配置走热新增；
+- **配置删除**：仅 `lifecycle=disabled`（已停用且无待守护仓位）的配置允许删除。
+  删除只移除 `strategy_configs` 行，订单 / 仓位 / 轮次等账本行全部保留；运行时
+  发现配置消失后，从事件循环摘除任务、注销命令并刷新心跳，后续可用同一
+  `strategy_key` 重建；
 - **仓位归属护栏（Step 40）**：同一账户、同一 `symbol + position_side` 只允许一个
   策略运行。`StrategyRuntime` 在启动装配与热新增时按冲突键去重，后到者记录 ERROR
   并跳过，冲突解除后下一轮自动重试。交易所净持仓不按 `strategy_key` 隔离，
@@ -605,11 +621,14 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
 | `GET /api/configs/{key}` | 单条配置 | 不存在 404 |
 | `POST /api/configs` | 新建配置 | 键冲突 409，版本从 1 开始 |
 | `PUT /api/configs/{key}` | 覆盖更新 | `expected_version` 乐观锁；陈旧版本 409 |
+| `DELETE /api/configs/{key}` | 删除配置行 | 仅 `lifecycle=disabled`；`expected_version` 乐观锁；非 disabled 409 |
 
-`strategy_key` 不可变，不提供删除接口（只允许 `enabled=false`），避免与历史账本失联。
+`strategy_key` 不可变；删除是移除配置行的唯一入口，且必须先完成停用流程，
+避免运行中的策略失去配置后继续交易。账本历史不随配置删除。
 
 **护栏**：`symbol` / `timeframe` / `data_source` / `position_side` / `master_side`
-**创建后不可修改**（409，需新建配置）；账本中该 key 存在活跃仓位时禁止停用（409）；
+**创建后不可修改**（409，需新建配置）；停用允许存在活跃仓位（按处置策略执行），
+仅有待守护仓位的 `guard` / 进行中的 `disabling` 不允许删除；
 其余参数允许修改，保存后自动热更新。
 
 **加载器**：`strategy/config_loader.py::build_strategy_tasks` 过滤 `enabled=1` 且

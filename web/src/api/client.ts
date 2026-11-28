@@ -80,6 +80,17 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
   });
 }
 
+export async function apiDelete(path: string): Promise<void> {
+  const profile = getActiveBackend();
+  const response = await fetch(`${profile.baseUrl}${path}`, {
+    method: "DELETE",
+    headers: headers(profile, false),
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessage(response));
+  }
+}
+
 /** 用指定配置探测连通性（管理弹窗中的"测试连接"） */
 export async function testBackendConnection(
   profile: BackendProfile,

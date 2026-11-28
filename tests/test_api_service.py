@@ -7,6 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from smart_trader.api.schemas import (
+    AccountOverviewView,
+    AlertView,
+    OverviewView,
+    StrategySummaryView,
+)
 from smart_trader.api.service import (
     build_overview,
     get_position_detail,
@@ -37,6 +43,26 @@ from tests.api_harness import (
     make_position,
     seed_position,
 )
+
+
+def _sections(overview: OverviewView) -> list[AccountOverviewView]:
+    """账户分区 + 未归属分区"""
+    return [
+        *overview.accounts,
+        *([overview.unassigned] if overview.unassigned is not None else []),
+    ]
+
+
+def _alerts(overview: OverviewView) -> list[AlertView]:
+    return [alert for section in _sections(overview) for alert in section.alerts]
+
+
+def _strategies(overview: OverviewView) -> list[StrategySummaryView]:
+    return [
+        strategy
+        for section in _sections(overview)
+        for strategy in section.strategies
+    ]
 
 
 @pytest.fixture
@@ -611,15 +637,10 @@ def test_orders_pagination_reports_total_and_slice(
 def test_overview_empty_ledger_returns_zeroes(reader: OrderJournalReader):
     overview = build_overview(reader)
 
-    assert overview.strategy_count == 0
-    assert overview.active_position_count == 0
-    assert overview.archived_position_count == 0
-    assert overview.open_order_count == 0
-    assert overview.unconfirmed_order_count == 0
-    assert overview.realized_pnl_total == 0.0
-    assert overview.realized_pnl_active == 0.0
-    assert overview.strategies == []
-    assert overview.alerts == []
+    assert overview.accounts == []
+    assert overview.unassigned is None
+    assert _strategies(overview) == []
+    assert _alerts(overview) == []
 
 
 def test_overview_aggregates_counts_pnl_and_alerts(
@@ -641,16 +662,18 @@ def test_overview_aggregates_counts_pnl_and_alerts(
 
     overview = build_overview(reader)
 
-    assert overview.strategy_count == 2
-    assert overview.active_position_count == 1
-    assert overview.archived_position_count == 1
-    assert overview.realized_pnl_total == pytest.approx(0.2), "活跃 + 归档合计"
-    assert overview.realized_pnl_active == pytest.approx(0.1), "只含活跃仓位"
-    assert overview.unconfirmed_order_count == 1
-    assert len(overview.alerts) == 1
-    assert overview.alerts[0].code == "unconfirmed_order"
-    assert overview.alerts[0].order_id == "buy-wal"
-    assert overview.alerts[0].severity == "critical"
+    unassigned = overview.unassigned
+    assert unassigned is not None, "无配置归属时全部进入未归属分区"
+    assert unassigned.strategy_count == 2
+    assert unassigned.active_position_count == 1
+    assert unassigned.archived_position_count == 1
+    assert unassigned.realized_pnl_total == pytest.approx(0.2), "活跃 + 归档合计"
+    assert unassigned.realized_pnl_active == pytest.approx(0.1), "只含活跃仓位"
+    assert unassigned.unconfirmed_order_count == 1
+    assert len(_alerts(overview)) == 1
+    assert _alerts(overview)[0].code == "unconfirmed_order"
+    assert _alerts(overview)[0].order_id == "buy-wal"
+    assert _alerts(overview)[0].severity == "critical"
 
 
 def test_strategy_summary_groups_by_strategy_key(
@@ -788,10 +811,12 @@ def test_overview_includes_runtime_only_strategy(reader: OrderJournalReader):
         reader, _snapshot(_runtime("signal_grid_short_sell_dogeusdt_1m"))
     )
 
-    assert overview.strategy_count == 1
-    assert len(overview.strategies) == 1
-    assert overview.strategies[0].alive is True
-    assert overview.active_position_count == 0
+    unassigned = overview.unassigned
+    assert unassigned is not None
+    assert unassigned.strategy_count == 1
+    assert len(unassigned.strategies) == 1
+    assert unassigned.strategies[0].alive is True
+    assert unassigned.active_position_count == 0
 
 
 def test_summary_exposes_reconcile_snapshot(reader: OrderJournalReader):
@@ -837,7 +862,7 @@ def test_overview_alerts_for_exchange_surplus(reader: OrderJournalReader):
 
     alert = next(
         item
-        for item in overview.alerts
+        for item in _alerts(overview)
         if item.code == "exchange_position_surplus"
     )
     assert alert.severity == "critical"
@@ -861,7 +886,7 @@ def test_overview_alerts_for_repeated_exit_query_failures(
     )
 
     alert = next(
-        item for item in overview.alerts if item.code == "exit_query_failing"
+        item for item in _alerts(overview) if item.code == "exit_query_failing"
     )
     assert alert.severity == "warning"
     assert alert.order_id == "exit1"
@@ -891,7 +916,7 @@ def test_overview_skips_reconcile_alert_below_risk_threshold(
         ),
     )
 
-    codes = {item.code for item in overview.alerts}
+    codes = {item.code for item in _alerts(overview)}
     assert "exchange_position_surplus" not in codes
     assert "exit_query_failing" not in codes, "未达连续失败阈值不得告警"
 
@@ -927,7 +952,7 @@ def test_overview_suppresses_surplus_alert_when_ack_covers_gap(
     )
 
     assert all(
-        alert.code != "exchange_position_surplus" for alert in overview.alerts
+        alert.code != "exchange_position_surplus" for alert in _alerts(overview)
     ), "人工声明覆盖全部差额时必须静默"
 
 
@@ -946,7 +971,7 @@ def test_overview_alerts_unexplained_surplus_with_partial_ack(
 
     alert = next(
         item
-        for item in overview.alerts
+        for item in _alerts(overview)
         if item.code == "exchange_position_surplus"
     )
     assert "未解释差额 1000" in alert.message
@@ -967,7 +992,7 @@ def test_overview_alerts_stale_ack_when_overclaimed(
     )
 
     alert = next(
-        item for item in overview.alerts if item.code == "position_ack_stale"
+        item for item in _alerts(overview) if item.code == "position_ack_stale"
     )
     assert alert.severity == "warning"
     assert alert.order_id == "ACK1"
@@ -991,7 +1016,7 @@ def test_overview_alerts_stale_ack_when_surplus_gone(
     )
 
     alert = next(
-        item for item in overview.alerts if item.code == "position_ack_stale"
+        item for item in _alerts(overview) if item.code == "position_ack_stale"
     )
     assert "当前交易所已无多于本地的差额" in alert.message
 
@@ -1009,7 +1034,7 @@ def test_revoked_ack_does_not_suppress_alert(reader: OrderJournalReader):
 
     assert any(
         alert.code == "exchange_position_surplus"
-        for alert in overview.alerts
+        for alert in _alerts(overview)
     ), "已撤销声明不得继续抑制告警"
 
 

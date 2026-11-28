@@ -924,6 +924,42 @@ def test_desired_running_change_pauses_without_version_bump(
     assert task.strategy.is_running is False
 
 
+def test_removed_config_detaches_task_and_allows_recreate(
+    runtime_factory: RuntimeFactory,
+) -> None:
+    """配置删除后必须摘除任务与心跳; 同一策略键可重新热加载"""
+    state = [_record("delete_me", DataSource.TIMER)]
+    timer_loops: list[RecordingTimerLoop] = []
+    runtime = runtime_factory(
+        [],
+        exchange_factory=_UnusedExchange,
+        timer_loops=timer_loops,
+        configs_provider=lambda: list(state),
+    )
+    runtime.start()
+    loop = timer_loops[0]
+    assert len(loop.tasks) == 1
+    snapshot = _heartbeat(runtime_factory)
+    assert snapshot is not None
+    assert [item.strategy_key for item in snapshot.strategies] == ["delete_me"]
+
+    state.clear()
+    runtime.sync_configs_once()
+
+    assert loop.tasks == [], "配置删除后必须从事件循环摘除任务"
+    snapshot = _heartbeat(runtime_factory)
+    assert snapshot is not None
+    assert snapshot.strategies == [], "配置删除后不得残留运行态心跳"
+
+    state.append(_record("delete_me", DataSource.TIMER, version=2))
+    runtime.sync_configs_once()
+
+    assert len(loop.tasks) == 1, "同一策略键重新创建后必须再次热加载"
+    snapshot = _heartbeat(runtime_factory)
+    assert snapshot is not None
+    assert [item.strategy_key for item in snapshot.strategies] == ["delete_me"]
+
+
 def test_hot_add_invalid_payload_does_not_stop_runtime(
     runtime_factory: RuntimeFactory, caplog: pytest.LogCaptureFixture
 ) -> None:

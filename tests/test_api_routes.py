@@ -123,10 +123,13 @@ def test_overview_endpoint_returns_summary(
 
     assert response.status_code == 200
     body = cast(dict[str, Any], response.json())
-    assert body["strategy_count"] == 1
-    assert body["active_position_count"] == 1
-    assert body["unconfirmed_order_count"] == 1
-    assert len(body["strategies"]) == 1
+    assert body["accounts"] == [], "无配置归属时不生成账户分区"
+    unassigned = body["unassigned"]
+    assert unassigned is not None
+    assert unassigned["strategy_count"] == 1
+    assert unassigned["active_position_count"] == 1
+    assert unassigned["unconfirmed_order_count"] == 1
+    assert len(unassigned["strategies"]) == 1
 
 
 def test_positions_endpoint_accepts_filters(
@@ -209,8 +212,13 @@ def test_openapi_write_surface_is_commands_and_configs_only(client: TestClient):
         path for path, operations in paths.items() if "post" in operations
     }
     put_paths = {path for path, operations in paths.items() if "put" in operations}
+    delete_paths = {
+        path for path, operations in paths.items() if "delete" in operations
+    }
 
-    assert methods == {"get", "post", "put"}, f"写面只允许命令与配置, 实际: {methods}"
+    assert methods == {"get", "post", "put", "delete"}, (
+        f"写面只允许命令、配置与配置删除, 实际: {methods}"
+    )
     assert post_paths == {
         "/api/strategies/{strategy_key}/commands",
         "/api/strategies/{strategy_key}/disable",
@@ -226,6 +234,9 @@ def test_openapi_write_surface_is_commands_and_configs_only(client: TestClient):
         "/api/configs/{strategy_key}",
         "/api/exchange-accounts/{account_id}",
     }, f"PUT 只允许更新配置与账户, 实际: {put_paths}"
+    assert delete_paths == {"/api/configs/{strategy_key}"}, (
+        f"DELETE 只允许删除已停用配置, 实际: {delete_paths}"
+    )
 
 
 def test_write_methods_are_rejected(client: TestClient):

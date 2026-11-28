@@ -11,6 +11,8 @@ import {
   useSubmitCommand,
 } from "../api/hooks";
 import type {
+  AccountOverviewView,
+  AlertView,
   CommandAction,
   CommandPage,
   CommandStatus,
@@ -29,13 +31,12 @@ import {
   Pill,
   PnL,
   RefreshButton,
-  StatCard,
 } from "../components/ui";
 import {
+  accountTypeLabel,
   commandActionLabel,
   commandStatusLabel,
   formatNumber,
-  formatSigned,
   formatUtc,
 } from "../utils/format";
 
@@ -197,7 +198,7 @@ export function OverviewPage() {
       <PageHeader
         kicker="01 / OVERVIEW"
         title="总览"
-        description="账本聚合、策略摘要与控制命令。账本只读派生，控制动作经 commands 表交给策略进程执行。"
+        description="按账户分区的账本聚合与控制命令。实盘、Demo、模拟账户独立统计；无法归属的历史策略归入未归属分区。"
         meta={
           overview.data ? `生成于 ${formatUtc(overview.data.generated_at)} · UTC` : undefined
         }
@@ -393,228 +394,321 @@ function OverviewBody({
   onMarkAck: (strategyKey: string, surplus: number) => void;
   onRevokeAck: (ack: PositionAckView) => void;
 }) {
-  const pnlTone =
-    data.realized_pnl_total > 0
-      ? "positive"
-      : data.realized_pnl_total < 0
-        ? "negative"
-        : "neutral";
-  const walTone = data.unconfirmed_order_count > 0 ? "amber" : "neutral";
+  const sections = [
+    ...data.accounts,
+    ...(data.unassigned ? [data.unassigned] : []),
+  ];
+
+  if (sections.length === 0) {
+    return (
+      <EmptyState
+        title="账本中还没有策略"
+        hint="策略进程产生第一笔委托后，这里会出现按账户分组的聚合行。"
+      />
+    );
+  }
 
   return (
     <>
-      <section className="stat-grid">
-        <StatCard
-          label="策略总数 / STRATEGIES"
-          value={String(data.strategy_count).padStart(2, "0")}
-          sub={`活跃 ${data.active_position_count} · 归档 ${data.archived_position_count}`}
-          delay={0}
+      {sections.map((section, index) => (
+        <AccountSection
+          key={section.account_id ?? "unassigned"}
+          section={section}
+          index={index}
+          busy={busy}
+          onQuick={onQuick}
+          onRequest={onRequest}
+          onMarkAck={onMarkAck}
+          onRevokeAck={onRevokeAck}
         />
-        <StatCard
-          label="活跃仓位 / ACTIVE"
-          value={String(data.active_position_count).padStart(2, "0")}
-          sub={`挂单 ${data.open_order_count} · 未确认 ${data.unconfirmed_order_count}`}
-          tone={data.active_position_count > 0 ? "positive" : "neutral"}
-          delay={60}
-        />
-        <StatCard
-          label="已实现盈亏 / REALIZED"
-          value={formatSigned(data.realized_pnl_total)}
-          sub={`活跃仓位 ${formatSigned(data.realized_pnl_active)}`}
-          tone={pnlTone}
-          delay={120}
-        />
-        <StatCard
-          label="WAL 未确认 / UNCONFIRMED"
-          value={String(data.unconfirmed_order_count).padStart(2, "0")}
-          sub="需交易所对账回写"
-          tone={walTone}
-          delay={180}
-        />
-      </section>
+      ))}
+    </>
+  );
+}
 
-      {data.alerts.length > 0 ? (
-        <section className="alert-rail reveal" aria-label="告警">
-          <div className="alert-head">
-            <span className="alert-mark">!</span>
-            <div>
-              <div className="alert-title">告警</div>
-              <div className="alert-hint">
-                对账差额、出场单连续查询失败与 WAL 未确认订单；差额可在策略行点击
-                “标记人工”声明为手工仓位，系统不会自动收编外部仓位。
-              </div>
-            </div>
-          </div>
-          <ul className="alert-list">
-            {data.alerts.map((alert) => (
-              <li key={`${alert.code}-${alert.order_id ?? ""}-${alert.created_at ?? ""}`}>
-                <span className={`severity severity-${alert.severity}`}>
-                  {alert.severity.toUpperCase()}
-                </span>
-                <span className="mono alert-order">{alert.code}</span>
-                <span className="alert-strategy">{alert.message}</span>
-                <span className="mono alert-time">{formatUtc(alert.created_at)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+function AccountSection({
+  section,
+  index,
+  busy,
+  onQuick,
+  onRequest,
+  onMarkAck,
+  onRevokeAck,
+}: {
+  section: AccountOverviewView;
+  index: number;
+  busy: boolean;
+  onQuick: (strategyKey: string, action: "pause" | "resume") => void;
+  onRequest: (action: PendingAction) => void;
+  onMarkAck: (strategyKey: string, surplus: number) => void;
+  onRevokeAck: (ack: PositionAckView) => void;
+}) {
+  const unassigned = section.account_id === null;
+  const typeLabel = section.account_type
+    ? accountTypeLabel[section.account_type]
+    : "未归属 / UNASSIGNED";
+  const typeVariant =
+    section.account_type === "live"
+      ? "red"
+      : section.account_type === "demo"
+        ? "amber"
+        : section.account_type === "paper"
+          ? "blue"
+          : "dim";
+
+  return (
+    <section
+      className="panel account-overview reveal"
+      style={{ animationDelay: `${220 + index * 60}ms` }}
+    >
+      <div className="panel-head">
+        <div>
+          <h2 className="panel-title">{section.account_name}</h2>
+          <span className="panel-sub mono">
+            {unassigned ? "CONFIG DELETED" : section.account_id} ·{" "}
+            {section.strategy_count} STRATEGIES
+          </span>
+        </div>
+        <div className="account-overview-badges">
+          <Pill variant={typeVariant}>{typeLabel}</Pill>
+          {section.account_enabled !== null ? (
+            <Pill variant={section.account_enabled ? "green" : "dim"}>
+              {section.account_enabled ? "启用" : "停用"}
+            </Pill>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="market-strip account-stats">
+        <div className="market-stat">
+          <span className="market-stat-label">策略 / STRATEGIES</span>
+          <span className="market-stat-value">{section.strategy_count}</span>
+        </div>
+        <div className="market-stat">
+          <span className="market-stat-label">仓位 活跃/归档</span>
+          <span className="market-stat-value">
+            {section.active_position_count} / {section.archived_position_count}
+          </span>
+        </div>
+        <div className="market-stat">
+          <span className="market-stat-label">挂单 / WAL</span>
+          <span className="market-stat-value">
+            {section.open_order_count} / {section.unconfirmed_order_count}
+          </span>
+        </div>
+        <div className="market-stat">
+          <span className="market-stat-label">已实现盈亏 / REALIZED</span>
+          <span className="market-stat-value">
+            <PnL value={section.realized_pnl_total} />
+          </span>
+        </div>
+        <div className="market-stat">
+          <span className="market-stat-label">活跃仓位盈亏 / ACTIVE</span>
+          <span className="market-stat-value">
+            <PnL value={section.realized_pnl_active} />
+          </span>
+        </div>
+      </div>
+
+      {section.alerts.length > 0 ? (
+        <AccountAlerts alerts={section.alerts} />
       ) : null}
 
-      <section className="panel reveal" style={{ animationDelay: "220ms" }}>
-        <div className="panel-head">
-          <div>
-            <h2 className="panel-title">策略账本</h2>
-            <span className="panel-sub mono">STRATEGY LEDGER · {data.strategies.length} KEYS</span>
-          </div>
-          <span className="panel-note">按 strategy_key 聚合 · 控制命令异步执行</span>
-        </div>
+      {section.strategies.length > 0 ? (
+        <StrategyTable
+          strategies={section.strategies}
+          busy={busy}
+          onQuick={onQuick}
+          onRequest={onRequest}
+          onMarkAck={onMarkAck}
+          onRevokeAck={onRevokeAck}
+        />
+      ) : (
+        <div className="account-empty">该分区暂无可展示的策略摘要。</div>
+      )}
+    </section>
+  );
+}
 
-        {data.strategies.length === 0 ? (
-          <EmptyState title="账本中还没有策略" hint="策略进程产生第一笔委托后，这里会出现聚合行。" />
-        ) : (
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>策略键 / STRATEGY KEY</th>
-                  <th>交易对</th>
-                  <th>方向</th>
-                  <th>运行态</th>
-                  <th className="num">活跃</th>
-                  <th className="num">归档</th>
-                  <th className="num">已实现盈亏</th>
-                  <th className="num">挂单</th>
-                  <th className="num">未确认</th>
-                  <th>控制 / CONTROL</th>
-                  <th>最后更新 · UTC</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.strategies.map((strategy, index) => (
-                  <tr
-                    key={strategy.strategy_key}
-                    className="reveal"
-                    style={{ animationDelay: `${260 + index * 40}ms` }}
+function AccountAlerts({ alerts }: { alerts: AlertView[] }) {
+  return (
+    <div className="account-alerts" aria-label="账户告警">
+      <div className="account-alerts-head">
+        <span className="alert-mark">!</span>
+        <span>告警 · {alerts.length}</span>
+      </div>
+      <ul className="alert-list">
+        {alerts.map((alert) => (
+          <li key={`${alert.code}-${alert.order_id ?? ""}-${alert.created_at ?? ""}`}>
+            <span className={`severity severity-${alert.severity}`}>
+              {alert.severity.toUpperCase()}
+            </span>
+            <span className="mono alert-order">{alert.code}</span>
+            <span className="alert-strategy">{alert.message}</span>
+            <span className="mono alert-time">{formatUtc(alert.created_at)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function StrategyTable({
+  strategies,
+  busy,
+  onQuick,
+  onRequest,
+  onMarkAck,
+  onRevokeAck,
+}: {
+  strategies: StrategySummaryView[];
+  busy: boolean;
+  onQuick: (strategyKey: string, action: "pause" | "resume") => void;
+  onRequest: (action: PendingAction) => void;
+  onMarkAck: (strategyKey: string, surplus: number) => void;
+  onRevokeAck: (ack: PositionAckView) => void;
+}) {
+  return (
+    <div className="table-scroll">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>策略键 / STRATEGY KEY</th>
+            <th>交易对</th>
+            <th>方向</th>
+            <th>运行态</th>
+            <th className="num">活跃</th>
+            <th className="num">归档</th>
+            <th className="num">已实现盈亏</th>
+            <th className="num">挂单</th>
+            <th className="num">未确认</th>
+            <th>控制 / CONTROL</th>
+            <th>最后更新 · UTC</th>
+          </tr>
+        </thead>
+        <tbody>
+          {strategies.map((strategy, index) => (
+            <tr
+              key={strategy.strategy_key}
+              className="reveal"
+              style={{ animationDelay: `${260 + index * 40}ms` }}
+            >
+              <td>
+                <Link
+                  className="cell-primary mono"
+                  to={`/strategies/${encodeURIComponent(strategy.strategy_key)}`}
+                >
+                  {strategy.strategy_key}
+                </Link>
+              </td>
+              <td>
+                <div className="cell-stack">
+                  <span className="cell-primary">{strategy.symbol}</span>
+                  {strategy.timeframe ? (
+                    <span className="cell-sub mono">{strategy.timeframe}</span>
+                  ) : null}
+                </div>
+              </td>
+              <td>
+                <Pill variant={strategy.position_side === "long" ? "green" : "red"}>
+                  {strategy.position_side === "long" ? "多 LONG" : "空 SHORT"}
+                </Pill>
+              </td>
+              <td>
+                <div className="cell-stack">
+                  <RuntimePill alive={strategy.alive} running={strategy.running} />
+                  <ReconcileBadge
+                    strategy={strategy}
+                    onMarkAck={onMarkAck}
+                    onRevokeAck={onRevokeAck}
+                  />
+                </div>
+              </td>
+              <td className="num mono">{formatNumber(strategy.active_positions)}</td>
+              <td className="num mono dim">{formatNumber(strategy.archived_positions)}</td>
+              <td className="num">
+                <PnL value={strategy.realized_pnl} />
+              </td>
+              <td className="num mono">{formatNumber(strategy.open_orders)}</td>
+              <td className="num">
+                {strategy.unconfirmed_orders > 0 ? (
+                  <Pill variant="amber">{strategy.unconfirmed_orders} WAL</Pill>
+                ) : (
+                  <span className="mono dim">0</span>
+                )}
+              </td>
+              <td>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    disabled={busy || !strategy.alive}
+                    title={
+                      strategy.alive
+                        ? "停止新的入场/离场决策"
+                        : "策略进程未运行, 命令无法执行"
+                    }
+                    onClick={() => onQuick(strategy.strategy_key, "pause")}
                   >
-                    <td>
-                      <Link
-                        className="cell-primary mono"
-                        to={`/strategies/${encodeURIComponent(strategy.strategy_key)}`}
-                      >
-                        {strategy.strategy_key}
-                      </Link>
-                    </td>
-                    <td>
-                      <div className="cell-stack">
-                        <span className="cell-primary">{strategy.symbol}</span>
-                        {strategy.timeframe ? (
-                          <span className="cell-sub mono">{strategy.timeframe}</span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td>
-                      <Pill variant={strategy.position_side === "long" ? "green" : "red"}>
-                        {strategy.position_side === "long" ? "多 LONG" : "空 SHORT"}
-                      </Pill>
-                    </td>
-                    <td>
-                      <div className="cell-stack">
-                        <RuntimePill alive={strategy.alive} running={strategy.running} />
-                        <ReconcileBadge
-                          strategy={strategy}
-                          onMarkAck={onMarkAck}
-                          onRevokeAck={onRevokeAck}
-                        />
-                      </div>
-                    </td>
-                    <td className="num mono">{formatNumber(strategy.active_positions)}</td>
-                    <td className="num mono dim">{formatNumber(strategy.archived_positions)}</td>
-                    <td className="num">
-                      <PnL value={strategy.realized_pnl} />
-                    </td>
-                    <td className="num mono">{formatNumber(strategy.open_orders)}</td>
-                    <td className="num">
-                      {strategy.unconfirmed_orders > 0 ? (
-                        <Pill variant="amber">{strategy.unconfirmed_orders} WAL</Pill>
-                      ) : (
-                        <span className="mono dim">0</span>
-                      )}
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn-xs"
-                          disabled={busy || !strategy.alive}
-                          title={
-                            strategy.alive
-                              ? "停止新的入场/离场决策"
-                              : "策略进程未运行, 命令无法执行"
-                          }
-                          onClick={() => onQuick(strategy.strategy_key, "pause")}
-                        >
-                          暂停
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-xs"
-                          disabled={busy || !strategy.alive}
-                          title={
-                            strategy.alive
-                              ? "恢复入场/离场决策"
-                              : "策略进程未运行, 命令无法执行"
-                          }
-                          onClick={() => onQuick(strategy.strategy_key, "resume")}
-                        >
-                          恢复
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-xs btn-xs-danger"
-                          disabled={busy || !strategy.alive}
-                          title={
-                            strategy.alive
-                              ? "下一根完成 K 线全平"
-                              : "策略进程未运行, 命令无法执行"
-                          }
-                          onClick={() =>
-                            onRequest({
-                              kind: "close_all",
-                              strategyKey: strategy.strategy_key,
-                            })
-                          }
-                        >
-                          全平
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-xs btn-xs-amber"
-                          disabled={busy || !strategy.alive}
-                          title={
-                            strategy.alive
-                              ? "撤销未成交入场单, 出场单不受影响"
-                              : "策略进程未运行, 命令无法执行"
-                          }
-                          onClick={() =>
-                            onRequest({
-                              kind: "cancel_entries",
-                              strategyKey: strategy.strategy_key,
-                            })
-                          }
-                        >
-                          撤入场
-                        </button>
-                      </div>
-                    </td>
-                    <td className="mono dim">{formatUtc(strategy.last_updated_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </>
+                    暂停
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    disabled={busy || !strategy.alive}
+                    title={
+                      strategy.alive
+                        ? "恢复入场/离场决策"
+                        : "策略进程未运行, 命令无法执行"
+                    }
+                    onClick={() => onQuick(strategy.strategy_key, "resume")}
+                  >
+                    恢复
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs btn-xs-danger"
+                    disabled={busy || !strategy.alive}
+                    title={
+                      strategy.alive
+                        ? "下一根完成 K 线全平"
+                        : "策略进程未运行, 命令无法执行"
+                    }
+                    onClick={() =>
+                      onRequest({
+                        kind: "close_all",
+                        strategyKey: strategy.strategy_key,
+                      })
+                    }
+                  >
+                    全平
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs btn-xs-amber"
+                    disabled={busy || !strategy.alive}
+                    title={
+                      strategy.alive
+                        ? "撤销未成交入场单, 出场单不受影响"
+                        : "策略进程未运行, 命令无法执行"
+                    }
+                    onClick={() =>
+                      onRequest({
+                        kind: "cancel_entries",
+                        strategyKey: strategy.strategy_key,
+                      })
+                    }
+                  >
+                    撤入场
+                  </button>
+                </div>
+              </td>
+              <td className="mono dim">{formatUtc(strategy.last_updated_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

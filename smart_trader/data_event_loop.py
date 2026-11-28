@@ -108,6 +108,15 @@ class DataEventLoop:
         with self._tasks_lock:
             self.tasks.append(task)
 
+    def remove_task(self, task: Task) -> bool:
+        """摘除任务（配置删除等）; 不在列表时返回 False"""
+        with self._tasks_lock:
+            try:
+                self.tasks.remove(task)
+            except ValueError:
+                return False
+            return True
+
     def add_kline_observer(self, observer: Callable[[Kline], None]) -> None:
         """注册完成 K 线观察者（如模拟盘撮合）; 在策略任务之前执行"""
         with self._tasks_lock:

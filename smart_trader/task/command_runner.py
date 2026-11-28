@@ -55,6 +55,15 @@ class CommandRunner:
         self.heartbeat()
         logger.info("命令执行器新增策略: %s", strategy.strategy_key)
 
+    def remove_strategy(self, strategy_key: str) -> bool:
+        """注销策略（配置删除）; 未注册时返回 False"""
+        with self._strategies_lock:
+            if self._strategies.pop(strategy_key, None) is None:
+                return False
+        self.heartbeat()
+        logger.info("命令执行器移除策略: %s", strategy_key)
+        return True
+
     def start(self) -> None:
         """启动后台轮询线程（幂等: 已启动则忽略）"""
         if self._thread is not None:

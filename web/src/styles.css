@@ -1293,6 +1293,47 @@ a:focus-visible {
   color: var(--ink-faint);
 }
 
+.account-overview {
+  margin-bottom: 24px;
+}
+
+.account-overview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.account-stats {
+  margin-bottom: 0;
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+}
+
+.account-alerts {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.account-alerts-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+}
+
+.account-empty {
+  padding: 24px 20px;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
 .empty-state {
   display: flex;
   align-items: center;

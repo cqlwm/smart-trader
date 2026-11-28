@@ -174,6 +174,28 @@ def test_add_strategy_receives_commands_and_kill_switch(store: CommandStore):
     assert _command(store, kill.id).status is CommandStatus.SUCCEEDED
 
 
+def test_remove_strategy_stops_receiving_commands(store: CommandStore):
+    """配置删除后注销命令, 后续命令按未运行失败"""
+    runner = _runner(store)
+    runner.add_strategy(FakeControllableStrategy(KEY))
+    runner.remove_strategy(KEY)
+
+    command = store.submit(action=CommandAction.PAUSE, strategy_key=KEY)
+    runner.run_once()
+
+    loaded = _command(store, command.id)
+    assert loaded.status is CommandStatus.FAILED
+    assert loaded.result is not None and "策略未运行" in loaded.result
+
+
+def test_remove_unknown_strategy_is_noop(store: CommandStore):
+    runner = _runner(store)
+
+    runner.remove_strategy("missing")
+
+    assert runner.run_once() is False
+
+
 def test_run_once_unknown_strategy_marks_failed(store: CommandStore):
     runner = _runner(store)
     command = store.submit(action=CommandAction.PAUSE, strategy_key=KEY)

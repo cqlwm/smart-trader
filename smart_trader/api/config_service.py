@@ -140,3 +140,13 @@ def enable_config(
         expected_version=expected_version,
     )
     return config_view(record)
+
+
+def delete_config(
+    store: ConfigStore,
+    strategy_key: str,
+    *,
+    expected_version: int,
+) -> None:
+    """删除已停用配置; 账本历史保留（仅移除配置行）"""
+    store.delete(strategy_key, expected_version=expected_version)

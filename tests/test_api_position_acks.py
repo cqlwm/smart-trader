@@ -221,25 +221,31 @@ def test_ack_suppresses_surplus_alert_and_revoke_restores_it(
     client: TestClient, ack_store: PositionAckStore
 ):
     before = cast(dict[str, Any], client.get("/api/overview").json())
+    unassigned = before["unassigned"]
+    assert unassigned is not None
     assert any(
         alert["code"] == "exchange_position_surplus"
-        for alert in before["alerts"]
+        for alert in unassigned["alerts"]
     ), "未标记时必须告警"
 
     created = cast(dict[str, Any], _create(client).json())
     after = cast(dict[str, Any], client.get("/api/overview").json())
+    unassigned_after = after["unassigned"]
+    assert unassigned_after is not None
     assert not any(
         alert["code"] == "exchange_position_surplus"
-        for alert in after["alerts"]
+        for alert in unassigned_after["alerts"]
     ), "标记覆盖全部差额后必须静默"
-    summary = after["strategies"][0]
+    summary = unassigned_after["strategies"][0]
     assert summary["ack"]["external_qty"] == 3000.0
 
     client.post(f"/api/position-acks/{created['id']}/revoke")
     restored = cast(dict[str, Any], client.get("/api/overview").json())
+    unassigned_restored = restored["unassigned"]
+    assert unassigned_restored is not None
     assert any(
         alert["code"] == "exchange_position_surplus"
-        for alert in restored["alerts"]
+        for alert in unassigned_restored["alerts"]
     ), "撤销标记后必须恢复告警"
     assert ack_store.count() == 1
 

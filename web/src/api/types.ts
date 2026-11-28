@@ -221,8 +221,11 @@ export interface AlertView {
   created_at: string | null;
 }
 
-export interface OverviewView {
-  generated_at: string;
+export interface AccountOverviewView {
+  account_id: string | null;
+  account_name: string;
+  account_type: ExchangeAccountType | null;
+  account_enabled: boolean | null;
   strategy_count: number;
   active_position_count: number;
   archived_position_count: number;
@@ -232,6 +235,12 @@ export interface OverviewView {
   realized_pnl_active: number;
   strategies: StrategySummaryView[];
   alerts: AlertView[];
+}
+
+export interface OverviewView {
+  generated_at: string;
+  accounts: AccountOverviewView[];
+  unassigned: AccountOverviewView | null;
 }
 
 export interface OrderPage {

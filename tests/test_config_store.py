@@ -9,6 +9,7 @@ from smart_trader.exceptions import ErrorCode
 from smart_trader.model import DisablePositionPolicy, StrategyLifecycle
 from smart_trader.storage.config_store import (
     ConfigKeyExistsError,
+    ConfigNotDeletableError,
     ConfigNotFoundError,
     ConfigStore,
     ConfigVersionConflictError,
@@ -193,6 +194,75 @@ def test_enable_resets_disable_state(store: ConfigStore):
     assert enabled.disable_policy is None
     assert enabled.disable_requested_at is None
     assert enabled.disable_completed_at is None
+
+
+def test_delete_disabled_config_removes_only_that_row(store: ConfigStore):
+    disabled = store.create(strategy_key="disabled_one", payload=PAYLOAD, enabled=False)
+    kept = store.create(strategy_key="active_one", payload=PAYLOAD)
+
+    store.delete("disabled_one", expected_version=disabled.version)
+
+    assert store.get("disabled_one") is None, "已停用配置必须被删除"
+    assert store.get("active_one") == kept, "删除不得影响其它配置"
+
+
+def test_delete_requires_disabled_lifecycle(store: ConfigStore):
+    created = store.create(strategy_key=KEY, payload=PAYLOAD)
+
+    with pytest.raises(ConfigNotDeletableError) as raised:
+        store.delete(KEY, expected_version=created.version)
+
+    assert raised.value.error_code is ErrorCode.CONFIG_NOT_DELETABLE
+    assert "active" in str(raised.value)
+    assert store.get(KEY) == created, "拒绝删除不得改写配置行"
+
+
+def test_delete_guard_config_is_rejected(store: ConfigStore):
+    created = store.create(strategy_key=KEY, payload=PAYLOAD)
+    store.request_disable(
+        KEY,
+        policy=DisablePositionPolicy.KEEP,
+        expected_version=created.version,
+    )
+    store.complete_disable(KEY, StrategyLifecycle.GUARD)
+
+    with pytest.raises(ConfigNotDeletableError):
+        store.delete(KEY, expected_version=3)
+
+    current = store.get(KEY)
+    assert current is not None and current.lifecycle is StrategyLifecycle.GUARD
+
+
+def test_delete_with_stale_version_raises_conflict(store: ConfigStore):
+    created = store.create(strategy_key=KEY, payload=PAYLOAD, enabled=False)
+    store.update(
+        KEY,
+        payload=UPDATED_PAYLOAD,
+        expected_version=created.version,
+    )
+
+    with pytest.raises(ConfigVersionConflictError) as raised:
+        store.delete(KEY, expected_version=created.version)
+
+    assert raised.value.error_code is ErrorCode.CONFIG_VERSION_CONFLICT
+    assert store.get(KEY) is not None, "版本冲突不得删除配置"
+
+
+def test_delete_unknown_key_raises_not_found(store: ConfigStore):
+    with pytest.raises(ConfigNotFoundError) as raised:
+        store.delete("missing", expected_version=1)
+
+    assert raised.value.error_code is ErrorCode.CONFIG_NOT_FOUND
+
+
+def test_delete_twice_has_no_side_effect(store: ConfigStore):
+    created = store.create(strategy_key=KEY, payload=PAYLOAD, enabled=False)
+    store.delete(KEY, expected_version=created.version)
+
+    with pytest.raises(ConfigNotFoundError):
+        store.delete(KEY, expected_version=created.version)
+
+    assert store.list() == []
 
 
 def test_set_desired_running_does_not_bump_version(store: ConfigStore):

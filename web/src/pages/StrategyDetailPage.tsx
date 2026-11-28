@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { newIdempotencyKey } from "../api/client";
 import {
   useArchivedPositions,
   useConfig,
+  useDeleteConfig,
   useDisableStrategy,
   useEnableStrategy,
   useExchangeAccounts,
@@ -99,6 +100,7 @@ function messageOf(error: unknown): string {
 
 export function StrategyDetailPage() {
   const params = useParams<{ strategyKey: string }>();
+  const navigate = useNavigate();
   const strategyKey = params.strategyKey ?? "";
 
   const config = useConfig(strategyKey);
@@ -107,6 +109,7 @@ export function StrategyDetailPage() {
   const submitCommand = useSubmitCommand();
   const disableStrategy = useDisableStrategy();
   const enableStrategy = useEnableStrategy();
+  const deleteConfig = useDeleteConfig();
   const positions = usePositions(strategyKey, false);
   const [tab, setTab] = useState<Tab>("config");
   const [archiveOffset, setArchiveOffset] = useState(0);
@@ -129,6 +132,8 @@ export function StrategyDetailPage() {
   const [disablePolicy, setDisablePolicy] =
     useState<DisablePositionPolicy>("close_all");
   const [disableError, setDisableError] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     setTab("config");
@@ -138,6 +143,8 @@ export function StrategyDetailPage() {
     setActionError(null);
     setDisableOpen(false);
     setDisableError(null);
+    setDeleteOpen(false);
+    setDeleteError(null);
   }, [strategyKey]);
 
   const summary = strategies.data?.find(
@@ -218,6 +225,22 @@ export function StrategyDetailPage() {
       setNotice("已启用；未运行时会自动热加载。");
     } catch (error) {
       setActionError(messageOf(error));
+    }
+  }
+
+  async function handleDelete() {
+    if (!record) {
+      return;
+    }
+    setDeleteError(null);
+    try {
+      await deleteConfig.mutateAsync({
+        strategyKey,
+        expectedVersion: record.version,
+      });
+      navigate("/strategies");
+    } catch (error) {
+      setDeleteError(messageOf(error));
     }
   }
 
@@ -302,18 +325,32 @@ export function StrategyDetailPage() {
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                className="button button-amber"
-                onClick={() => {
-                  void handleEnable();
-                }}
-                disabled={enableStrategy.isPending}
-              >
-                {record.lifecycle === "disabling"
-                  ? "取消停用并启用"
-                  : "启用"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="button button-amber"
+                  onClick={() => {
+                    void handleEnable();
+                  }}
+                  disabled={enableStrategy.isPending}
+                >
+                  {record.lifecycle === "disabling"
+                    ? "取消停用并启用"
+                    : "启用"}
+                </button>
+                {record.lifecycle === "disabled" ? (
+                  <button
+                    type="button"
+                    className="button button-danger"
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteOpen(true);
+                    }}
+                  >
+                    删除
+                  </button>
+                ) : null}
+              </>
             )}
           </div>
         }
@@ -597,6 +634,26 @@ export function StrategyDetailPage() {
         </label>
         <p className="modal-desc">{disableHint}</p>
       </ConfirmDialog>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        kicker="CONFIG / DELETE"
+        title={`删除 ${record.strategy_key}？`}
+        description="删除后该策略从配置列表与运行时移除；历史订单、仓位与轮次保留，可用同一策略键重新创建。此操作不可撤销。"
+        confirmLabel="确认删除"
+        tone="danger"
+        busy={deleteConfig.isPending}
+        error={deleteError}
+        onClose={() => {
+          if (!deleteConfig.isPending) {
+            setDeleteOpen(false);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => {
+          void handleDelete();
+        }}
+      />
     </>
   );
 }

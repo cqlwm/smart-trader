@@ -254,7 +254,7 @@ class StrategyRuntime:
             for key, running in list(self._running.items()):
                 record = current.get(key)
                 if record is None:
-                    self._notify_restart(key, -1, "配置已删除")
+                    self._remove_strategy(key, running)
                     continue
                 if record.version != running.version:
                     self._update_strategy(key, running, record)
@@ -566,6 +566,22 @@ class StrategyRuntime:
         if self._command_runner is not None:
             self._command_runner.heartbeat()
         logger.info("策略热更新完成: %s (v%s)", key, record.version)
+
+    def _remove_strategy(self, key: str, running: _RunningStrategy) -> None:
+        """配置行消失: 摘除任务、注销命令并刷新心跳
+
+        删除入口只允许 disabled 配置, 此处仍按"配置即事实"处理: 手工删行
+        或其它进程删除时, 运行时不得继续用旧配置交易。
+        """
+        self._running.pop(key, None)
+        running.loop.remove_task(running.task)
+        if self._command_runner is not None:
+            self._command_runner.remove_strategy(key)
+        self._failed_versions.pop(key, None)
+        self._restart_notified.pop(key, None)
+        self._disable_action_done.discard(key)
+        self._conflict_reported.pop(key, None)
+        logger.info("配置已删除, 运行时摘除策略: %s", key)
 
     def _pause_running(self, running: _RunningStrategy) -> None:
         strategy = running.task.strategy

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { apiGet, apiPost, apiPut } from "./client";
+import { apiDelete, apiGet, apiPost, apiPut } from "./client";
 import type {
   CommandAction,
   CommandPage,
@@ -372,6 +372,26 @@ export function useEnableStrategy() {
     onSuccess: (_data, input) => {
       void client.invalidateQueries({ queryKey: ["configs"] });
       void client.invalidateQueries({ queryKey: ["config", input.strategyKey] });
+      void client.invalidateQueries({ queryKey: ["strategies"] });
+    },
+  });
+}
+
+export interface DeleteConfigInput {
+  strategyKey: string;
+  expectedVersion: number;
+}
+
+export function useDeleteConfig() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: DeleteConfigInput) =>
+      apiDelete(
+        `/api/configs/${encodeURIComponent(input.strategyKey)}?expected_version=${input.expectedVersion}`,
+      ),
+    onSuccess: (_data, input) => {
+      client.removeQueries({ queryKey: ["config", input.strategyKey] });
+      void client.invalidateQueries({ queryKey: ["configs"] });
       void client.invalidateQueries({ queryKey: ["strategies"] });
     },
   });
