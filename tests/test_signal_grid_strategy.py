@@ -4,6 +4,7 @@
 用 tests.fakes 的内存端口 + :memory: 账本, 不触网、不落盘。
 """
 
+import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -460,14 +461,15 @@ def test_is_flat_reflects_open_positions():
 
 
 def test_abandon_positions_archives_locally_with_reason():
-    """抛弃只归档本地仓位, 不撤单/不平仓, 之后不再出现在策略仓位列表"""
-    strategy, _, journal, _ = build_strategy()
-    push_kline(strategy, 0.5)
-    position_id = strategy.positions[0].id
+    """抛弃归档本地仓位; 无存活挂单时无需撤单, 也不平仓"""
+    strategy, trading, journal, _ = build_strategy()
+    seed_position(strategy, "POS1")
+    position_id = "POS1"
 
     archived = strategy.abandon_positions()
 
     assert archived == 1
+    assert trading.canceled == [], "没有存活挂单时不得发撤单请求"
     assert strategy.positions == []
     rows = journal.load_all_positions(DEFAULT_STRATEGY_KEY)
     row = next(item for item in rows if item.id == position_id)
@@ -909,6 +911,121 @@ def test_orphan_reaped_reason_persisted():
 
     assert _closed_reason(journal, "POS9") == "orphan_reaped", (
         f"孤儿回收应落库 orphan_reaped, got {_closed_reason(journal, 'POS9')}"
+    )
+
+
+def test_abandon_cancels_live_orders_before_archiving():
+    """抛弃归档前必须撤销入场与出场挂单, 防止归档后孤儿成交"""
+    strategy, trading, journal, _ = build_strategy()
+    row = make_position_row("POS9")
+    entry = make_order_record(
+        "o-entry",
+        "POS9",
+        side=OrderSide.BUY,
+        quantity=100.0,
+        filled_qty=100.0,
+        status=OrderStatus.CLOSED,
+    )
+    pending_entry = make_order_record(
+        "o-pending-entry",
+        "POS9",
+        side=OrderSide.BUY,
+        quantity=10.0,
+        filled_qty=0.0,
+        status=OrderStatus.OPEN,
+    )
+    exit_order = make_order_record(
+        "o-exit",
+        "POS9",
+        side=OrderSide.SELL,
+        price=0.52,
+        quantity=100.0,
+        filled_qty=0.0,
+        status=OrderStatus.OPEN,
+    )
+    position = GridPosition.from_row(row, [entry, pending_entry, exit_order])
+    journal.upsert_position(row)
+    for order in position.orders:
+        journal.append_order(order)
+    strategy.add_position(position)
+
+    archived = strategy.abandon_positions()
+
+    assert archived == 1
+    assert sorted(trading.canceled) == ["o-exit", "o-pending-entry"]
+    statuses = {
+        order.order_id: order.status
+        for order in journal.load_orders_for_positions(["POS9"])
+    }
+    assert statuses["o-pending-entry"] is OrderStatus.CANCELED
+    assert statuses["o-exit"] is OrderStatus.CANCELED
+    assert strategy.positions == []
+    assert _closed_reason(journal, "POS9") == "abandoned"
+
+
+def test_abandon_archives_even_when_cancel_fails(
+    caplog: pytest.LogCaptureFixture,
+):
+    """抛弃是人工接管终点: 撤单失败仍归档, 但必须留告警"""
+    strategy, trading, journal, _ = build_strategy()
+    trading.queue_cancel(
+        SmartTraderError(ErrorCode.EXCHANGE_ERROR, "cancel boom")
+    )
+    row = make_position_row("POS9")
+    order = make_order_record(
+        "o-POS9",
+        "POS9",
+        side=OrderSide.BUY,
+        quantity=100.0,
+        filled_qty=0.0,
+        status=OrderStatus.OPEN,
+    )
+    position = GridPosition.from_row(row, [order])
+    journal.upsert_position(row)
+    journal.append_order(order)
+    strategy.add_position(position)
+
+    with caplog.at_level(logging.ERROR):
+        archived = strategy.abandon_positions()
+
+    assert archived == 1, "撤单失败不得阻断抛弃归档"
+    assert _closed_reason(journal, "POS9") == "abandoned"
+    assert "归档前撤单失败" in caplog.text
+
+
+def test_archive_waits_until_live_orders_are_confirmed_canceled():
+    """撤单未生效时必须保留仓位重试, 不得带着存活挂单归档"""
+    strategy, trading, journal, _ = build_strategy(
+        fixed_rate_take_profit=True, fixed_take_profit_rate=0.01
+    )
+    trading.cancel_status = OrderStatus.OPEN  # 模拟撤单请求未被交易所确认
+    row = make_position_row("POS9")
+    order = make_order_record(
+        "o-POS9",
+        "POS9",
+        side=OrderSide.BUY,
+        quantity=100.0,
+        filled_qty=0.0,
+        status=OrderStatus.OPEN,
+    )
+    position = GridPosition.from_row(row, [order])
+    journal.upsert_position(row)
+    journal.append_order(order)
+    strategy.add_position(position)
+
+    push_kline(strategy, 0.52)
+
+    assert _closed_reason(journal, "POS9") is None, (
+        "挂单未确认撤销前不得归档"
+    )
+    assert [item.id for item in strategy.positions] == ["POS9"]
+    assert trading.canceled, "必须尝试撤单"
+
+    trading.cancel_status = OrderStatus.CANCELED
+    push_kline(strategy, 0.52, timestamp=TIMESTAMP + 60_000)
+
+    assert _closed_reason(journal, "POS9") == "entry_discarded", (
+        "撤单确认后才能归档"
     )
 
 

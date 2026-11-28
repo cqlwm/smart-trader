@@ -429,7 +429,8 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
             self._rounds.close_now(RoundCloseReason.ABANDONED, create_next=False)
         if positions:
             logger.warning(
-                "策略已抛弃本地仓位: %s, 仓位 %s 个; 交易所持仓/挂单未处理",
+                "策略已抛弃本地仓位: %s, 仓位 %s 个; "
+                "挂单已尽力撤销, 交易所持仓需人工接管",
                 self.config.strategy_key,
                 len(positions),
             )
@@ -785,13 +786,30 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
     def _archive(
         self, positions: list[GridPosition], reason: PositionCloseReason
     ) -> None:
-        """归档仓位: `active=0` 与归档原因同语句落库（审计可查）"""
+        """归档仓位: 先确认无存活挂单, 再写 `active=0` 与归档原因
+
+        不变量: 归档后不得残留该仓位的挂单。撤单未确认时保留仓位，
+        下一根完成 K 线重试; `abandoned` 是人工接管终点, 尽力撤单后
+        即使仍有挂单也归档。
+        """
+        archived: list[GridPosition] = []
         for position in positions:
+            cleared = True
+            if position.has_live_orders:
+                cleared = self._lifecycle.cancel_live_orders(position)
+            if not cleared and reason is not PositionCloseReason.ABANDONED:
+                logger.warning(
+                    "仓位 %s 仍有存活挂单, 暂不归档(%s); 下一根完成K线重试",
+                    position.id,
+                    reason.value,
+                )
+                continue
             self.journal.close_position(position.id, reason)
-        self.remove_positions(positions)
+            archived.append(position)
+        self.remove_positions(archived)
         # 归档后累加轮次已实现盈亏; 必须发生在移出活跃集合之后,
         # 保证同一仓位不会被"活跃快照 + 归档累加器"重复统计
-        self._rounds.on_positions_archived(positions)
+        self._rounds.on_positions_archived(archived)
 
     def _has_open_exposure(self) -> bool:
         """是否仍有可交易敞口或在途订单"""

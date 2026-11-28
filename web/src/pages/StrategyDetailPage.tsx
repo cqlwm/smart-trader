@@ -83,7 +83,7 @@ const DISABLE_POLICY_OPTIONS: {
   {
     value: "abandon",
     label: "抛弃不管",
-    hint: "本地归档仓位并停止管理；交易所持仓与挂单不会处理，需人工接管。",
+    hint: "本地归档仓位并尽力撤销该仓位挂单；不主动平仓，交易所持仓需人工接管。",
   },
 ];
 

@@ -319,10 +319,13 @@ class FakeTradingPort(TradingPort):
         filled_qty: float = 0.0,
         price: float | None = None,
         custom_id: str = "cid1",
+        cancel_status: OrderStatus = OrderStatus.CANCELED,
     ):
         self.placed: list[OrderRequest] = []
         self.canceled: list[str] = []
         self.queries: list[str] = []
+        # 撤单返回状态; 测试可改为 OPEN 模拟"撤单未生效"
+        self.cancel_status = cancel_status
         self._default_status = status
         self._default_filled_qty = filled_qty
         self._default_price = price
@@ -383,7 +386,7 @@ class FakeTradingPort(TradingPort):
             custom_id=custom_id,
             symbol=symbol,
             side=OrderSide.BUY,
-            status=OrderStatus.CANCELED,
+            status=self.cancel_status,
             quantity=0.0,
             filled_qty=0.0,
         )

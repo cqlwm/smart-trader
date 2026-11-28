@@ -106,11 +106,50 @@ class PositionLifecycle:
         """
         撤掉未成交完的挂单并复查终态
 
-        撤单请求发出前可能又有成交, 因此复查一次拿最终的成交量与状态;
-        复查失败(返回 None)时由调用方沿用已知状态。
+        撤单请求发出前可能又有成交, 因此复查一次拿最终的成交量;
+        查询可能滞后于撤单（仍返回 open）, 此时采用撤单返回的终态,
+        避免"撤单已成功但账本仍认为挂单存活"。
+
+        复查/撤单返回 None 时由调用方沿用已知状态。
         """
-        self._trading.cancel(custom_id, self._config.symbol)
-        return self._trading.query(custom_id, self._config.symbol)
+        canceled = self._trading.cancel(custom_id, self._config.symbol)
+        refreshed = self._trading.query(custom_id, self._config.symbol)
+        if (
+            refreshed is not None
+            and refreshed.status.is_open()
+            and canceled is not None
+            and not canceled.status.is_open()
+        ):
+            return refreshed.model_copy(
+                update={
+                    "status": canceled.status,
+                    "filled_qty": max(
+                        refreshed.filled_qty, canceled.filled_qty
+                    ),
+                    "avg_price": (
+                        refreshed.avg_price
+                        if refreshed.avg_price is not None
+                        else canceled.avg_price
+                    ),
+                }
+            )
+        return refreshed if refreshed is not None else canceled
+
+    def cancel_live_orders(self, position: GridPosition) -> bool:
+        """撤销仓位全部存活挂单并结算事实; 返回是否已无存活订单
+
+        归档前的最后一道防线: 入场单走 `refresh_pending_entries`,
+        出场单走 `force_settle_exit`; 任一撤单失败都保留仓位，由下一根
+        完成 K 线重试，避免归档后留下无人管理的挂单。
+        """
+        try:
+            if position.pending_entry_orders:
+                self.refresh_pending_entries(position)
+            if position.pending_exit_order is not None:
+                self.force_settle_exit(position)
+        except Exception:  # 边界: 撤单失败不得中断归档/停用流程
+            logger.exception("归档前撤单失败, 保留仓位待重试: %s", position.id)
+        return not position.has_live_orders
 
     def settle_entry_fills(self, position: GridPosition) -> None:
         """查询并回写入场单的成交事实（盘中路径, 每 tick 无条件调用）

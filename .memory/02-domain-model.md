@@ -237,6 +237,10 @@ timeframe 是普通字符串（如 `"1m"` / `"1h"` / `"1d"`），不设枚举（
 依赖方向单向：`strategy` → `entry_gate`/`exit_policy` → `model`；gate/policy 不得 import 任何
 策略模块。设计理由见 `03-coding-design.md` 第三节。
 
+**归档不变量（Step 43）**：仓位退出/归档后不得残留挂单。`_archive` 先撤销
+全部存活入场与出场挂单；非 `abandoned` 归档在撤单未确认时保留仓位重试，
+`abandoned` 尽力撤单后归档（交易所持仓需人工接管）。
+
 ### 2. `SignalKind` 语义对照
 
 | SignalKind | 行情方向含义 | 替代的旧实现 |
@@ -587,7 +591,7 @@ API 响应对象定义于 `smart_trader/api/schemas.py`，**全部是派生视�
 | `close_all` | 请求现有全平流程（按收盘价挂出场单），等待仓位清零 | `disabled` |
 | `limit_exit` | 请求挂出场单后立即停止决策 | `guard` |
 | `keep` | 不动仓位与挂单，仅停止决策 | `guard` |
-| `abandon` | 本地仓位按 `abandoned` 归档并移出管理；交易所仓位/挂单不处理 | `disabled` |
+| `abandon` | 本地仓位按 `abandoned` 归档并移出管理；归档前尽力撤销该仓位挂单（不平仓），交易所持仓需人工接管 | `disabled` |
 
 `enabled=true` 与 `lifecycle=disabling/guard` 的配置在启动时也会加载：
 启用配置正常加载；其余以 `is_running=false` 启动。`disabled` 不加载。

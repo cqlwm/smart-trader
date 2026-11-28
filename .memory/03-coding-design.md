@@ -281,6 +281,18 @@ v2 的累积计数不存在此问题，`first_run` 已删除。
 以 `_resting_take_profit is None → continue` 守卫 —— 该守卫此后只表达
 "限价止盈未启用，无休息单可跟踪"，不再连带吞掉入场单结算。
 
+**归档不变量（Step 43）**：仓位归档前必须确认无存活挂单。
+`SignalGridStrategy._archive` 统一调用 `PositionLifecycle.cancel_live_orders`
+（入场单 `refresh_pending_entries` + 出场单 `force_settle_exit`）：
+
+- 非 `abandoned` 归档：撤单未确认时**保留仓位**，下一根完成 K 线重试，
+  绝不带着挂单归档；
+- `abandoned`：显式人工接管终点，尽力撤单后即使仍有挂单也归档并告警，
+  不平仓，交易所持仓需人工接管；
+- `cancel_and_refresh` 优先采用撤单返回的终态：交易所查询可能滞后于撤单
+  （仍返回 `open`），若撤单已返回 `canceled/closed`，以撤单终态结算，
+  同时保留查询得到的最新成交量。
+
 ### 13. `StopLossPolicy` 固定止损与跟踪止损的语义拆分（Step 22）
 
 **背景缺陷**：`_open_position` 开仓时把 `stop_loss_rate` 一次性算成
