@@ -21,6 +21,7 @@ import type {
 } from "lightweight-charts";
 
 import type {
+  CandleView,
   MarketChartView,
   OrderView,
   PositionView,
@@ -39,6 +40,60 @@ function bucketSeconds(timeframe: string): number {
 
 function toSeconds(timestamp: number): UTCTimestamp {
   return Math.floor(timestamp / 1000) as UTCTimestamp;
+}
+
+function bucketTimestamp(value: string, bucket: number): UTCTimestamp | null {
+  const milliseconds = Date.parse(value);
+  if (!Number.isFinite(milliseconds)) {
+    return null;
+  }
+  return (Math.floor(milliseconds / 1000 / bucket) * bucket) as UTCTimestamp;
+}
+
+/**
+ * 出场标记所在 K 线: 只有真正成交的出场单才画 OUT
+ *
+ * 限价止盈会在入场时就挂出, 用 created_at 会把 OUT 画到入场 K 线上。
+ * 限价单成交必然发生在价格触及委托价的 K 线: SELL 看 high >= 委托价,
+ * BUY 看 low <= 委托价; 取挂单之后、结算之前的第一根触价 K 线。
+ * 找不到触价 K 线（数据窗口外/缺行情）时退回结算时间所在 K 线。
+ */
+function exitMarkerTimestamp(
+  order: OrderView,
+  candles: CandleView[],
+  bucket: number,
+): UTCTimestamp | null {
+  if (order.status !== "closed" || order.filled_qty <= 0) {
+    return null;
+  }
+  const settled = bucketTimestamp(order.updated_at, bucket);
+  if (settled === null || candles.length === 0) {
+    return null;
+  }
+  const first = toSeconds(candles[0].timestamp);
+  if (settled < first) {
+    return null; // 成交发生在当前行情窗口之前
+  }
+  const placed = bucketTimestamp(order.created_at, bucket);
+  const limit = order.price ?? order.avg_price;
+  if (placed === null || limit === null) {
+    return settled;
+  }
+  for (const candle of candles) {
+    const time = toSeconds(candle.timestamp);
+    if (time < placed) {
+      continue;
+    }
+    if (time > settled) {
+      break;
+    }
+    const touched =
+      order.side === "sell" ? candle.high >= limit : candle.low <= limit;
+    if (touched) {
+      return time;
+    }
+  }
+  return settled;
 }
 
 function pricePrecision(lastPrice: number): number {
@@ -228,13 +283,11 @@ export function MarketChart({
       if (order.symbol !== data.symbol) {
         continue;
       }
-      const milliseconds = Date.parse(order.created_at);
-      if (!Number.isFinite(milliseconds)) {
-        continue;
-      }
-      const time = (Math.floor(milliseconds / 1000 / bucket) *
-        bucket) as UTCTimestamp;
-      if (!candleTimes.has(time)) {
+      const isEntry = order.role === "entry";
+      const time = isEntry
+        ? bucketTimestamp(order.created_at, bucket)
+        : exitMarkerTimestamp(order, data.candles, bucket);
+      if (time === null || !candleTimes.has(time)) {
         continue;
       }
       const isBuy = order.side === "buy";
@@ -247,7 +300,7 @@ export function MarketChart({
             ? "#77c39a"
             : "#d9705f",
         shape: isBuy ? "arrowUp" : "arrowDown",
-        text: order.role === "entry" ? "IN" : "OUT",
+        text: isEntry ? "IN" : "OUT",
       });
     }
     markers.setMarkers(items.slice(-40));
