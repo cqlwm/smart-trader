@@ -385,3 +385,42 @@ class StrategyDisableRequest(ApiModel):
 
 class StrategyEnableRequest(ApiModel):
     expected_version: int = Field(ge=1)
+
+
+class LogFileView(ApiModel):
+    """一个日志文件（当前文件或轮转备份）的只读元数据"""
+
+    name: str
+    size: int
+    modified_at: str
+    is_current: bool
+
+
+class LogFilesView(ApiModel):
+    items: list[LogFileView]
+    total_size: int
+
+
+class LogEntryView(ApiModel):
+    """一条日志条目: 格式头 + 其后的异常堆栈续行
+
+    @param line_no 条目首行在文件中的绝对行号（0 起）
+    @param level 从格式头解析的级别; 无格式头的续行条目为 None
+    @param truncated 是否因超长被截断
+    """
+
+    line_no: int
+    level: str | None
+    text: str
+    truncated: bool
+
+
+class LogEntryPage(ApiModel):
+    file: str
+    items: list[LogEntryView]
+    start_line: int | None
+    end_line: int | None
+    has_more: bool
+    total_lines: int
+    size: int
+    modified_at: str

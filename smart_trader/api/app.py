@@ -27,6 +27,7 @@ from smart_trader.api import (
     account_service,
     command_service,
     config_service,
+    log_service,
     position_ack_service,
     service,
 )
@@ -47,6 +48,8 @@ from smart_trader.api.schemas import (
     ExchangeAccountView,
     HealthView,
     KillSwitchRequest,
+    LogEntryPage,
+    LogFilesView,
     MarketChartView,
     OrderPage,
     OverviewView,
@@ -226,6 +229,11 @@ def _active_acks(request: Request) -> list[PositionAckRecord] | None:
     return None if store is None else store.list_active()
 
 
+def _log_dir(request: Request) -> Path:
+    """日志页读取目录: 由统一入口注入, 与日志写入保持一致"""
+    return cast(Path, request.app.state.log_dir)
+
+
 @router.get("/health", response_model=HealthView)
 def get_health(request: Request) -> HealthView:
     """服务时间 + 账本路径"""
@@ -235,6 +243,48 @@ def get_health(request: Request) -> HealthView:
         database=reader.db_path,
         server_time=datetime.now(UTC).isoformat(),
     )
+
+
+@router.get("/logs/files", response_model=LogFilesView)
+def get_log_files(request: Request) -> LogFilesView:
+    """运行日志文件列表（当前文件 + 轮转备份, 只暴露文件名）"""
+    items = log_service.list_log_files(_log_dir(request))
+    return LogFilesView(
+        items=items, total_size=sum(item.size for item in items)
+    )
+
+
+@router.get("/logs/entries", response_model=LogEntryPage)
+def get_log_entries(
+    request: Request,
+    file: str = log_service.LOG_FILE_NAME,
+    limit: Annotated[int, Query(ge=1, le=log_service.MAX_LIMIT)] = 300,
+    before_line: Annotated[int | None, Query(ge=0)] = None,
+    levels: str | None = None,
+    keyword: str | None = None,
+) -> LogEntryPage:
+    """读取日志条目: 异常堆栈归并进上一条, 支持级别/关键词过滤与分页"""
+    try:
+        parsed_levels = log_service.parse_levels(levels)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        return log_service.read_log_entries(
+            _log_dir(request),
+            file,
+            limit=limit,
+            before_line=before_line,
+            levels=parsed_levels,
+            keyword=keyword,
+        )
+    except log_service.LogFileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="log file not found") from exc
+    except OSError as exc:
+        # 读取期间文件被轮转/删除: 让前端刷新文件列表后重试
+        raise HTTPException(
+            status_code=409, detail="日志文件正在轮转, 请刷新"
+        ) from exc
 
 
 @router.get("/overview", response_model=OverviewView)
@@ -712,12 +762,14 @@ def create_app(
     config_store: ConfigStore | None = None,
     ack_store: PositionAckStore | None = None,
     account_store: ExchangeAccountStore | None = None,
+    log_dir: Path | None = None,
     on_startup: Callable[[], None] | None = None,
     on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     """装配控制台 API; 依赖注入 app.state 便于测试
 
     @param token API Key, 空值直接拒绝启动（所有 /api 请求强制 Bearer 校验）
+    @param log_dir 运行日志目录; 为空时取日志模块的实际落盘目录
     @param cors_origins 允许跨域的浏览器来源; 空序列不启用 CORS
     @param on_startup 应用启动钩子（统一入口用它启动策略运行时）
     @param on_shutdown 应用停止钩子（统一入口用它停止策略运行时）
@@ -745,6 +797,7 @@ def create_app(
     app.state.configs = config_store
     app.state.acks = ack_store
     app.state.accounts = account_store
+    app.state.log_dir = log_dir if log_dir is not None else Path(log.active_log_dir())
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,

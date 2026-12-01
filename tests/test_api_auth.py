@@ -31,6 +31,8 @@ PROTECTED_REQUESTS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/configs/some_key", None),
     ("GET", "/api/position-acks", None),
     ("GET", "/api/market/chart", None),
+    ("GET", "/api/logs/files", None),
+    ("GET", "/api/logs/entries", None),
     ("POST", "/api/configs", {}),
     ("PUT", "/api/configs/some_key", {}),
     ("POST", "/api/strategies/some_key/commands", {"action": "pause"}),

@@ -399,3 +399,33 @@ export interface StrategyConfigUpdateRequest {
   expected_version: number;
   payload: StrategyConfigPayload;
 }
+
+export interface LogFileView {
+  name: string;
+  size: number;
+  modified_at: string;
+  is_current: boolean;
+}
+
+export interface LogFilesView {
+  items: LogFileView[];
+  total_size: number;
+}
+
+export interface LogEntryView {
+  line_no: number;
+  level: string | null;
+  text: string;
+  truncated: boolean;
+}
+
+export interface LogEntryPage {
+  file: string;
+  items: LogEntryView[];
+  start_line: number | null;
+  end_line: number | null;
+  has_more: boolean;
+  total_lines: number;
+  size: number;
+  modified_at: string;
+}

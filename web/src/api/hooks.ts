@@ -11,6 +11,8 @@ import type {
   ExchangeAccountUpdateRequest,
   ExchangeAccountView,
   HealthView,
+  LogEntryPage,
+  LogFilesView,
   MarketChartView,
   OrderPage,
   OrderStatus,
@@ -430,5 +432,67 @@ export function useRevokePositionAck() {
       void client.invalidateQueries({ queryKey: ["overview"] });
       void client.invalidateQueries({ queryKey: ["strategies"] });
     },
+  });
+}
+
+const LOG_FOLLOW_MS = 3_000;
+const LOG_FILES_REFRESH_MS = 30_000;
+
+export function useLogFiles() {
+  return useQuery({
+    queryKey: ["log-files"],
+    queryFn: () => apiGet<LogFilesView>("/api/logs/files"),
+    refetchInterval: LOG_FILES_REFRESH_MS,
+  });
+}
+
+export interface LogEntriesQuery {
+  file: string;
+  limit: number;
+  beforeLine: number | null;
+  levels: string;
+  keyword: string;
+}
+
+function logEntriesPath(query: LogEntriesQuery): string {
+  const params = new URLSearchParams();
+  params.set("file", query.file);
+  params.set("limit", String(query.limit));
+  if (query.beforeLine !== null) {
+    params.set("before_line", String(query.beforeLine));
+  }
+  if (query.levels) {
+    params.set("levels", query.levels);
+  }
+  if (query.keyword) {
+    params.set("keyword", query.keyword);
+  }
+  return `/api/logs/entries?${params.toString()}`;
+}
+
+/** 读取一页日志（自动跟随与"加载更早"共用） */
+export function fetchLogEntries(query: LogEntriesQuery): Promise<LogEntryPage> {
+  return apiGet<LogEntryPage>(logEntriesPath(query));
+}
+
+export function useLogEntries(
+  query: LogEntriesQuery,
+  follow: boolean,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: [
+      "log-entries",
+      query.file,
+      query.limit,
+      query.beforeLine,
+      query.levels,
+      query.keyword,
+    ],
+    queryFn: () => fetchLogEntries(query),
+    // 只有尾部窗口需要跟随；翻看更早的页面不轮询
+    refetchInterval:
+      follow && query.beforeLine === null ? LOG_FOLLOW_MS : false,
+    enabled: enabled && query.file !== "",
   });
 }

@@ -36,6 +36,13 @@ const PAGES = [
     en: "MARKET",
     desc: "K 线 / AlphaTrend / 仓位标记",
   },
+  {
+    path: "/logs",
+    index: "05",
+    label: "日志",
+    en: "LOGS",
+    desc: "服务器运行日志",
+  },
 ] as const;
 
 export function Shell({ children }: { children: ReactNode }) {

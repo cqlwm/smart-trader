@@ -108,9 +108,9 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 | `smart_trader/runtime.py` | `RuntimeRegistry`：`.data/runtime.json` 心跳文件（原子替换），记录可控策略的 key/symbol/方向/timeframe/is_running；API 读取后与账本摘要合并 |
 | `smart_trader/strategy_runtime.py` | `StrategyRuntime`：按启用配置的 `data_source` 装配策略任务与事件循环（WS / Timer 可同时存在，各自在守护线程中运行）；没有启用配置或装配失败时只记日志，控制台继续可用 |
 | `smart_trader/market_provider.py` | `MarketDataProvider`：线程安全惰性公共行情实例；控制台与策略运行时共享，失败不影响控制台其它页面 |
-| `smart_trader/api/` | `schemas`（响应契约）+ `service`（账本派生与聚合）+ `market_service`（K线+AlphaTrend）+ `command_service`（命令视图）+ `account_service`（账户 CRUD/测试/引用护栏）+ `app`（FastAPI 路由；P0 只读 + P1 命令提交 + P2 公共行情 + P5 账户管理；可选启停钩子供统一入口挂载策略运行时） |
+| `smart_trader/api/` | `schemas`（响应契约）+ `service`（账本派生与聚合）+ `market_service`（K线+AlphaTrend）+ `command_service`（命令视图）+ `account_service`（账户 CRUD/测试/引用护栏）+ `log_service`（运行日志文件列举与尾部读取，只读） + `app`（FastAPI 路由；P0 只读 + P1 命令提交 + P2 公共行情 + P5 账户管理 + P6 运行日志；可选启停钩子供统一入口挂载策略运行时） |
 | `smart_trader/exchange/binance/binance_exchange.py` | 完整适配器 + `BinanceMarketData`（只读公共行情，无交易/账户能力）+ `create_public_market_data`（零凭据） |
-| `web/` | React + Vite 控制台（总览 / 策略 / 账户 / 行情），HashRouter；策略页为实例列表 + 详情（配置 / 轮次 / 持仓 / 归档 / 订单 / 行情 六个 Tab），账户页管理交易所账户与模拟盘参数，`npm run build` 产物可由 API 托管 |
+| `web/` | React + Vite 控制台（总览 / 策略 / 账户 / 行情 / 日志），HashRouter；策略页为实例列表 + 详情（配置 / 轮次 / 持仓 / 归档 / 订单 / 行情 六个 Tab），账户页管理交易所账户与模拟盘参数，日志页远程查看服务器运行日志，`npm run build` 产物可由 API 托管 |
 | `run.py` | 唯一进程入口：控制台 API + 策略运行时同进程；按每个策略配置的 `data_source` 装配 WS / Timer 循环 |
 | `scripts/migrations/` | 库结构演化编号脚本（纯运维，与业务包解耦）：每次演化新增一个编号文件，手动对存量库执行一次；幂等，重复执行无害 |
 | `smart_trader/execution/limit_order_chaser.py` | 追单执行策略 |
@@ -168,6 +168,7 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 | Step 42 | **策略详情盈亏汇总**：详情页状态条下方新增四张盈亏卡片（已实现盈亏合计及活跃/归档拆分、平仓笔数、胜率、平均每笔盈亏），前端复用 `GET /api/positions?include_closed=true` 的账本派生数据聚合，不新增接口、不含浮动盈亏；`entry_discarded` 归档不计入平仓笔数与胜率 | 已完成 |
 | Step 43 | **策略执行轮次（P4）**：新增 `strategy_rounds` 表与 `grid_positions.round_id`；`RoundManager` 每根完成 K 线刷新轮次已实现/浮动/累计盈亏与最大浮亏 R（含单层止损的已实现亏损），趋势模式可配置“累计盈亏 ≥ max(2R, 最小盈利)”目标；目标触发即锁存 `closing`、撤销未成交入场单、全部仓位走现有 force 限价路径，收尾期间入口闸门禁止开新仓；敞口清零后结束本轮并创建下一轮。手动全平 / 达到最大层数止损 / 外部对账清仓同样结束本轮，单层止盈止损全部保留。新增轮次 API 与策略详情“轮次”Tab。迁移脚本 `010_add_strategy_rounds.py`（设计见 `02-domain-model.md` 十三、`03-coding-design.md` 十一） | 已完成 |
 | Step 44 | **多交易所账户（P5）**：新增 `exchange_accounts` 表与 `StrategyConfigPayload.account_id`；账户类型 `live` / `demo` / `paper`，密钥 Fernet 加密、只写不读、列表掩码；`ExchangeAccountRegistry` 按账户懒构建交易所，`StrategyRuntime` 按 `(account_id, symbol, position_side)` 隔离冲突；行情仍由共享公共行情提供。新增内部模拟盘 `PaperExchange`（K 线穿越限价成交、手续费/滑点、SQLite 持久化）。存量 `.env` 账户由迁移脚本 011 播种为 `default` 并绑定存量策略；模拟盘表由 012 创建。新增账户 API 与控制台“账户”页，策略创建时选择账户（创建后不可改）。密钥更新 v1 要求重启 `run.py` 生效 | 已完成 |
+| Step 45 | **运行日志查看（P6）**：`log.py` 暴露 `active_log_dir()`（`init_logging` 实际落盘目录的唯一读取点）；新增 `api/log_service.py`（文件白名单、尾部/分页读取、日志条目按"格式头 + 堆栈续行"归并、级别/关键词过滤、长行截断）与 `GET /api/logs/files`、`GET /api/logs/entries` 两个只读接口；`run.py` 注入日志目录。前端新增“日志”页（文件切换、级别筛选、关键词、加载更早、自动跟随），不新增依赖。解决方案定位见第十九节 | 已完成 |
 
 ### 待办清单（Step 5）
 
@@ -756,3 +757,37 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
   账户（加密存储）；为所有存量 `strategy_configs.payload` 补 `account_id=default`。幂等。
 - `012_add_paper_tables.py`：建模拟盘状态/订单/持仓表。幂等。
 - 新建库由 `schema.metadata.create_all` 直接创建，无需迁移。
+
+## 十九、运行日志查看（P6）
+
+**目标**：不登录服务器即可在控制台查看最近一到两天的运行日志，用于远程判断线上问题。
+
+**数据来源**：`init_logging()` 的 `RotatingFileHandler` 单文件 `smart_trader.log`，
+按 10MB × 5 备份轮转；日志目录由 `LOG_DIR` 决定（默认 `.data/logs`，Docker 已挂载）。
+`log.active_log_dir()` 返回实际落盘目录，`run.py` 注入 API，避免默认值出现两份真相。
+P6 **不修改轮转策略**：页面展示每个文件的时间范围，覆盖不足时再单独评估按天轮转。
+
+**API 契约**：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/logs/files` | 日志文件列表（当前文件 + 轮转备份），含大小、修改时间 |
+| GET | `/api/logs/entries` | 日志条目读取：`file`、`limit`、`before_line`、`levels`、`keyword` |
+
+**边界约束**：
+
+- 只读：不写日志、不删文件、不调用交易所与数据库；
+- 文件名只允许 `smart_trader.log` 与 `smart_trader.log.N`（`N` 为整数），拒绝路径分隔符、
+  `..`、绝对路径与其它文件；响应只暴露文件名，不暴露绝对路径；
+- 按**条目**返回而非裸行：格式头行开启新条目，后续不匹配的行（异常堆栈）并入上一条，
+  保证按 `ERROR` 过滤时堆栈不丢失；
+- 单文件受轮转上限约束（≤10MB），流式扫描 + 固定窗口，不把整文件读入内存；
+  单条超长日志截断并标记；`limit` 上限 2000；
+- 读取期间文件轮转/消失返回 409，由前端刷新文件列表；目录不存在返回空列表；
+- 沿用全局 Bearer 鉴权；日志可能包含订单号与策略键，接口不得暴露给未认证调用方。
+
+**限制**：API 进程本身未启动（启动即崩溃）时页面不可用，此时仍需 `docker logs`；
+本功能覆盖"服务在运行但行为异常"的场景。
+
+**前端**：侧边栏第 05 项“日志”；页面提供文件切换、级别筛选、关键词、加载更早、
+自动跟随（3 秒轮询，用户上滚时暂停）、自动换行；错误/空状态复用现有组件。

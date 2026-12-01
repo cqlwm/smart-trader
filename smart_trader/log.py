@@ -11,6 +11,9 @@ _LOG_FILE_NAME = "smart_trader.log"
 _MAX_BYTES = 10 * 1024 * 1024
 _BACKUP_COUNT = 5
 
+# init_logging 记录的实际落盘目录: API 日志页必须与日志写入使用同一份事实
+_active_log_dir: str | None = None
+
 
 def _resolve_level() -> int:
     raw = os.environ.get(_LOG_LEVEL_ENV)
@@ -39,6 +42,9 @@ def init_logging(level: int | None = None, log_dir: str | None = None) -> None:
     resolved_log_dir = log_dir if log_dir is not None else _resolve_log_dir()
     os.makedirs(resolved_log_dir, exist_ok=True)
 
+    global _active_log_dir
+    _active_log_dir = resolved_log_dir
+
     formatter = logging.Formatter(_LOG_FORMAT)
     handlers: list[logging.Handler] = [
         logging.StreamHandler(sys.stdout),
@@ -57,3 +63,11 @@ def init_logging(level: int | None = None, log_dir: str | None = None) -> None:
 
 def getLogger(name: str) -> logging.Logger:
     return logging.getLogger(name)
+
+
+def active_log_dir() -> str:
+    """当前进程实际使用的日志目录
+
+    未初始化时按 LOG_DIR 环境变量解析；API 的日志查看必须与写入目录一致。
+    """
+    return _active_log_dir if _active_log_dir is not None else _resolve_log_dir()

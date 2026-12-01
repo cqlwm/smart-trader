@@ -126,6 +126,7 @@ def create_application() -> FastAPI:
         config_store=config_store,
         ack_store=ack_store,
         account_store=account_store,
+        log_dir=Path(log.active_log_dir()),
         on_startup=runtime.start,
         on_shutdown=shutdown,
     )
