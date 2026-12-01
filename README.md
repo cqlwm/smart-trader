@@ -135,12 +135,11 @@ uv run python scripts/migrations/012_add_paper_tables.py "$DB"
 ### 5. 启动服务
 
 ```bash
-uv run python run.py       # 控制台 + 策略运行时, 默认 http://127.0.0.1:8000
+./start.sh                 # 本地开发: 后端热重载 + Vite 开发服务器, Ctrl+C 一起退出
+./start.sh --prod          # 本地生产: 构建前端后由单进程 8000 同时托管前后端
+./start.sh --docker        # 构建镜像并以容器后台运行
 
-# 开发热重载: 修改 .py 文件后由 uvicorn 自动重启进程
-SMART_TRADER_API_PORT=8001 uv run python run.py --reload
-# 等价写法
-SMART_TRADER_API_PORT=8001 uv run uvicorn run:create_application --factory --reload
+uv run python run.py       # 只启动后端: 控制台 + 策略运行时, 默认 http://127.0.0.1:8000
 ```
 
 - 同一进程内启动控制台 API 与策略运行时；启用的配置按各自的 `data_source` 进入 WS 或 Timer 循环，两种循环可并存。
@@ -151,8 +150,8 @@ SMART_TRADER_API_PORT=8001 uv run uvicorn run:create_application --factory --rel
 
 ### 6. 打开控制台
 
-- 若已执行 `cd web && npm run build`，API 会一并托管 `web/dist`，直接访问 `http://127.0.0.1:8000`。
-- 开发前端时使用 `cd web && npm run dev`，Vite 将 `/api` 代理到 `127.0.0.1:8000`。
+- `./start.sh` 同时启动后端（8000）与 Vite 开发服务器（5173），访问 `http://127.0.0.1:5173`；Vite 将 `/api` 代理到 `127.0.0.1:8000`。
+- 使用 `./start.sh --prod` 或执行 `cd web && npm run build` 后，API 会一并托管 `web/dist`，直接访问 `http://127.0.0.1:8000`。
 
 ### 7. 连接远程后端（多后端切换）
 
@@ -275,17 +274,21 @@ uv run python demos/binance_exchange_demo.py     # 交易所适配器连通性
 ## Docker 部署
 
 ```bash
-# 构建镜像并启动唯一入口（控制台 + 策略运行时）
-./start_using_docker.sh
+# 构建镜像（多阶段：镜像内构建前端）并后台启动唯一入口（控制台 + 策略运行时）
+./start.sh --docker
+
+# 跳过构建，复用已有镜像
+./start.sh --docker --no-build
 
 # 手动运行等价命令（脚本已包含以下参数）
 docker run --name smart-trader --restart=always \
-  -v ./.env:/usr/local/app/.env \
+  -v /etc/localtime:/etc/localtime:ro \
+  -v ./.env:/usr/local/app/.env:ro \
   -v ./.data:/usr/local/app/.data \
   -e PROJECT_PATH=/usr/local/app \
   -e SMART_TRADER_API_HOST=0.0.0.0 \
   -p 127.0.0.1:8000:8000 \
-  -d smart-trader:0.0.2
+  -d smart-trader:latest
 ```
 
 启动后访问 `http://127.0.0.1:8000`。`.env` 与 `.data` 需挂载进容器以持久化账本与日志；容器内必须把 `PROJECT_PATH` 覆盖为 `/usr/local/app`，否则账本会写进容器内部而不是挂载卷。
