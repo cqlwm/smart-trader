@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,9 +16,8 @@ from tests.api_harness import AUTH_HEADERS, TEST_TOKEN
 ALLOWED_ORIGIN = "http://localhost:5173"
 UNKNOWN_ORIGIN = "http://evil.example"
 
-# 覆盖读面、写面与全局命令: 所有 /api 路由都必须先过鉴权
+# 覆盖读面、写面与全局命令: 除 /api/health 外的所有 /api 路由都必须先过鉴权
 PROTECTED_REQUESTS: list[tuple[str, str, dict[str, Any] | None]] = [
-    ("GET", "/api/health", None),
     ("GET", "/api/overview", None),
     ("GET", "/api/strategies", None),
     ("GET", "/api/positions", None),
@@ -148,6 +147,42 @@ def test_every_api_route_rejects_wrong_token(
     assert response.status_code == 401, (
         f"{method} {path} 必须拒绝错误 Key, 实际 {response.status_code}"
     )
+
+
+def test_health_is_public_without_token(
+    unauthenticated_client: TestClient,
+) -> None:
+    """健康检查免鉴权: 无 Key 也返回 200, 并标记未认证"""
+    response = unauthenticated_client.get("/api/health")
+
+    assert response.status_code == 200, "健康检查不应被鉴权拦截"
+    body = cast(dict[str, Any], response.json())
+    assert body["status"] == "ok"
+    assert body["authenticated"] is False, "未携带 Key 时必须标记为未认证"
+
+
+def test_health_reports_authenticated_with_valid_token(
+    client: TestClient,
+) -> None:
+    """携带有效 Key 时健康检查标记为已认证"""
+    response = client.get("/api/health", headers=AUTH_HEADERS)
+
+    assert response.status_code == 200
+    body = cast(dict[str, Any], response.json())
+    assert body["authenticated"] is True
+
+
+def test_health_with_wrong_token_is_public_but_unauthenticated(
+    client: TestClient,
+) -> None:
+    """错误 Key 不拦截探测, 但必须标记为未认证"""
+    response = client.get(
+        "/api/health", headers={"Authorization": "Bearer wrong-token"}
+    )
+
+    assert response.status_code == 200, "错误 Key 不应使健康检查返回 401"
+    body = cast(dict[str, Any], response.json())
+    assert body["authenticated"] is False
 
 
 def test_correct_token_is_accepted(client: TestClient) -> None:

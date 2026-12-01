@@ -824,10 +824,12 @@ Step 36 的热更新走"原地更新配置 + 重建规则链"（见三.18），�
 
 ### 1. 鉴权单一入口
 
-`create_app(token=...)` 是 API 鉴权的唯一装配点：空 token 直接 `ValueError`，
-router 级依赖 `_require_token` 统一校验所有 `/api` 路由，路由函数不再各自判断。
-比较用 `secrets.compare_digest` 且双方先编码为 bytes，避免非 ASCII 头导致 500。
-静态资源不经过该依赖，因为它们不包含秘密。
+`create_app(token=...)` 是 API 鉴权的唯一装配点：空 token 直接 `ValueError`。
+路由拆成两个 router：免鉴权的 `public_router`（仅 `/api/health`）与受保护的 `router`，
+后者以 router 级依赖 `_require_token` 统一校验，路由函数不再各自判断。
+Key 比较统一走 `_token_matches`（`secrets.compare_digest` 且双方先编码为 bytes，
+避免非 ASCII 头导致 500）；`/api/health` 复用同一判定但不拒绝，而是把结果写入
+响应的 `authenticated` 字段。静态资源不经过该依赖，因为它们不包含秘密。
 
 ### 2. CORS 与预检
 
@@ -842,11 +844,13 @@ router 级依赖 `_require_token` 统一校验所有 `/api` 路由，路由函�
   不在模块加载时缓存，保证切换立即生效。
 - 切换或修改当前 profile 后 `queryClient.cancelQueries()` + `clear()`，
   避免旧后端数据在新连接下短暂可见；401 在 Shell 与切换器中显示为 UNAUTHORIZED。
-- 测试连接复用 `/api/health` 并显式传入待测 profile，不激活、不落库。
+- 测试连接复用 `/api/health` 并显式传入待测 profile，不激活、不落库；
+  健康检查本身免鉴权，因此以响应的 `authenticated` 判定待测 Key 是否有效。
 
 ### 4. 测试策略
 
-- 后端：空 token 拒绝装配；逐路由 401 矩阵（无 Key / 错误 Key）；
+- 后端：空 token 拒绝装配；`/api/health` 免鉴权矩阵（无 Key / 错误 Key 均 200
+  且 `authenticated=false`，有效 Key 为 `true`）；其余逐路由 401 矩阵（无 Key / 错误 Key）；
   配置来源预检通过、未知来源预检拒绝；实际响应带 `access-control-allow-origin`；
   未配置来源时不输出 CORS 头。
 - 前端：`tsc --noEmit` + `vite build`；浏览器验收切换、管理弹窗、401 提示。

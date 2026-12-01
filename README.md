@@ -102,7 +102,7 @@ LOG_DIR=.data/logs          # 日志目录，默认 .data/logs
 SMART_TRADER_API_HOST=127.0.0.1
 SMART_TRADER_API_PORT=8000
 
-# 必填：控制台 API Key（所有 /api 请求强制 Bearer 校验，为空时 run.py 拒绝启动）
+# 必填：控制台 API Key（除 /api/health 外的 /api 请求强制 Bearer 校验，为空时 run.py 拒绝启动）
 # 生成示例：openssl rand -hex 32
 SMART_TRADER_API_TOKEN=
 
@@ -219,7 +219,7 @@ uv run python run.py       # 只启动后端: 控制台 + 策略运行时, 默�
 
 | 方法 | 端点 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 服务时间、账本路径、结构校验状态 |
+| GET | `/api/health` | 服务时间、账本路径、结构校验状态（免鉴权；携带 Key 时返回 `authenticated`） |
 | GET | `/api/overview` | 策略/仓位/订单统计、已实现盈亏、未确认订单与对账告警 |
 | GET | `/api/strategies` | 按 `strategy_key` 聚合的策略摘要（含运行态与对账快照） |
 | GET | `/api/positions` | 逻辑仓位派生视图 |
@@ -236,7 +236,7 @@ uv run python run.py       # 只启动后端: 控制台 + 策略运行时, 默�
 
 控制台路由对账本只发 SELECT，写操作仅限 `commands` / `strategy_configs` / `position_acks`，绝不写仓位与订单、不调交易所；同进程内的策略运行时是账本唯一写者（进程合并，职责不合并）。
 
-所有 `/api` 请求必须携带 `Authorization: Bearer <SMART_TRADER_API_TOKEN>`，`/api/health` 也不例外；前端静态资源不鉴权。
+除 `/api/health`（免鉴权，供探活；响应的 `authenticated` 表示携带的 Key 是否有效）外，所有 `/api` 请求必须携带 `Authorization: Bearer <SMART_TRADER_API_TOKEN>`；前端静态资源不鉴权。
 
 ## 账本与一致性
 

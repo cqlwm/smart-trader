@@ -254,6 +254,7 @@ export interface HealthView {
   status: "ok";
   database: string;
   server_time: string;
+  authenticated: boolean;
 }
 
 export type CommandAction =

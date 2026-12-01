@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { useHealth } from "../api/hooks";
-import { ApiError } from "../api/client";
 import { formatClock } from "../utils/format";
 import { BackendSwitcher } from "./BackendSwitcher";
 
@@ -61,9 +60,9 @@ export function Shell({ children }: { children: ReactNode }) {
     ) ?? PAGES[0];
 
   const dbName = health.data?.database.split("/").pop() ?? "ledger.db";
-  const online = health.isSuccess;
-  const unauthorized =
-    health.error instanceof ApiError && health.error.status === 401;
+  const authenticated = health.data?.authenticated === true;
+  const online = health.isSuccess && authenticated;
+  const unauthorized = health.isSuccess && !authenticated;
   const statusLabel = online
     ? "API ONLINE"
     : unauthorized

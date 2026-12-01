@@ -101,14 +101,21 @@ logger = log.getLogger(__name__)
 OrderStatusFilter = Literal["open", "closed", "canceled", "rejected", "expired", "unconfirmed"]
 
 router = APIRouter(prefix="/api")
+# 健康检查免鉴权, 供监控 / 探活; 其余 /api 路由仍强制 Bearer
+public_router = APIRouter(prefix="/api")
 
 
-def _require_token(request: Request) -> None:
-    """所有 /api 请求强制校验 Authorization: Bearer"""
+def _token_matches(request: Request) -> bool:
+    """判断请求携带的 Authorization 是否与配置的 API Key 一致"""
     token = cast(str, request.app.state.token)
     provided = request.headers.get("authorization", "").encode()
     expected = f"Bearer {token}".encode()
-    if not secrets.compare_digest(provided, expected):
+    return secrets.compare_digest(provided, expected)
+
+
+def _require_token(request: Request) -> None:
+    """除健康检查外的 /api 请求强制校验 Authorization: Bearer"""
+    if not _token_matches(request):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -234,14 +241,15 @@ def _log_dir(request: Request) -> Path:
     return cast(Path, request.app.state.log_dir)
 
 
-@router.get("/health", response_model=HealthView)
+@public_router.get("/health", response_model=HealthView)
 def get_health(request: Request) -> HealthView:
-    """服务时间 + 账本路径"""
+    """服务时间 + 账本路径; 免鉴权, 仅报告携带的 Key 是否有效"""
     reader = _reader(request)
     return HealthView(
         status="ok",
         database=reader.db_path,
         server_time=datetime.now(UTC).isoformat(),
+        authenticated=_token_matches(request),
     )
 
 
@@ -768,7 +776,7 @@ def create_app(
 ) -> FastAPI:
     """装配控制台 API; 依赖注入 app.state 便于测试
 
-    @param token API Key, 空值直接拒绝启动（所有 /api 请求强制 Bearer 校验）
+    @param token API Key, 空值直接拒绝启动（除 /api/health 外的请求强制 Bearer 校验）
     @param log_dir 运行日志目录; 为空时取日志模块的实际落盘目录
     @param cors_origins 允许跨域的浏览器来源; 空序列不启用 CORS
     @param on_startup 应用启动钩子（统一入口用它启动策略运行时）
@@ -806,6 +814,7 @@ def create_app(
             allow_headers=["Authorization", "Content-Type", "Accept"],
             allow_credentials=False,
         )
+    app.include_router(public_router)
     app.include_router(
         router,
         dependencies=[Depends(_require_token)],

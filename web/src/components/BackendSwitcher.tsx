@@ -70,9 +70,9 @@ export function BackendSwitcher() {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const active = profiles.find((profile) => profile.id === activeId) ?? profiles[0];
-  const unauthorized =
-    health.error instanceof ApiError && health.error.status === 401;
-  const online = health.isSuccess;
+  const authenticated = health.data?.authenticated === true;
+  const unauthorized = health.isSuccess && !authenticated;
+  const online = health.isSuccess && authenticated;
 
   useEffect(() => {
     if (!menuOpen) {
@@ -132,7 +132,7 @@ export function BackendSwitcher() {
           aria-expanded={menuOpen}
           title={statusLabel}
         >
-          <span className={online ? "is-online" : health.isError ? "is-offline" : undefined}>
+          <span className={online ? "is-online" : health.isError || unauthorized ? "is-offline" : undefined}>
             <span className="status-dot" />
           </span>
           <span className="backend-trigger-name">{active.name}</span>
@@ -273,6 +273,13 @@ function BackendManagerDialog({
     setTestState({ status: "testing", message: "正在连接…" });
     try {
       const result = await testBackendConnection(candidate);
+      if (!result.authenticated) {
+        setTestState({
+          status: "error",
+          message: "认证失败 (401): API Key 不正确",
+        });
+        return;
+      }
       setTestState({
         status: "ok",
         message: `连接成功 · ${result.database} · ${result.server_time}`,

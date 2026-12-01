@@ -238,6 +238,7 @@ class HealthView(ApiModel):
     status: Literal["ok"]
     database: str
     server_time: str
+    authenticated: bool
 
 
 class CommandRequest(ApiModel):

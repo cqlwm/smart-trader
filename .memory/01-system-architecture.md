@@ -472,7 +472,7 @@ WS / Timer 事件循环（守护线程），没有启用配置或装配失败时
 
 | 端点 | 返回 |
 | --- | --- |
-| `/api/health` | 服务时间 + 账本路径 + 结构校验状态 |
+| `/api/health` | 服务时间 + 账本路径 + 结构校验状态（免鉴权；携带有效 Key 时 `authenticated=true`） |
 | `/api/overview` | 按账户分区的策略数、仓位/订单计数、已实现盈亏、未确认订单告警（含未归属分区） |
 | `/api/strategies` | 按 `strategy_key` 聚合的策略摘要 |
 | `/api/positions?strategy_key=&include_closed=` | 逻辑仓位派生视图（数量/均价/phase/止损止盈线/待成交出场单） |
@@ -505,7 +505,7 @@ WS / Timer 事件循环（守护线程），没有启用配置或装配失败时
 - 响应模型定义在 `api/schemas.py`，`extra="forbid"`，与存储记录解耦；
 - 账本端点全部只读（GET）；P1 的写面仅限 `commands` 提交（见第十三节），API 仍不写仓位 / 订单；
 - 前端 `web/` 使用 HashRouter，`npm run build` 产物可挂到 API 根路径，避免 SPA history fallback；
-- 默认只监听 `127.0.0.1`；API 鉴权与跨域约定见第十六节（所有 `/api` 请求强制 `Authorization: Bearer`）。
+- 默认只监听 `127.0.0.1`；API 鉴权与跨域约定见第十六节（除 `/api/health` 外的所有 `/api` 请求强制 `Authorization: Bearer`）。
 
 ## 十三、P1 控制面（命令表 + 策略内执行）
 
@@ -653,8 +653,12 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
 
 **鉴权（强制）**：
 
-- 所有 `/api/*` 请求必须携带 `Authorization: Bearer <SMART_TRADER_API_TOKEN>`，
-  比较使用 `secrets.compare_digest`；`/api/health` 同样在鉴权内，作为连通性探测端点。
+- 除 `/api/health` 外，所有 `/api/*` 请求必须携带
+  `Authorization: Bearer <SMART_TRADER_API_TOKEN>`，比较使用 `secrets.compare_digest`。
+- `/api/health` 免鉴权，作为监控 / 探活端点：缺失或错误的 Key 不会返回 401；
+  响应中的 `authenticated` 表示请求携带的 Key 是否有效（未携带即 `false`）。
+  响应只含服务时间与账本路径，不含凭据。前端以该字段显示 `API UNAUTHORIZED`
+  并在“测试连接”时校验待测 Key。
 - `SMART_TRADER_API_TOKEN` 是必填项：`run.py` 读取到空值时拒绝启动，
   `create_app()` 收到空 token 同样抛 `ValueError`，避免服务以无鉴权状态运行。
 - 前端静态资源（`web/dist`）不鉴权，其中不包含任何秘密；生产构建禁止注入真实 Key。
@@ -674,7 +678,8 @@ API 不复制公式；`limit` 20–1000，默认 300。非法交易对 / 周期 
   `apiKey` 取 `VITE_API_TOKEN`；此后可在界面修改并保存，本地条目不可删除；
 - 请求层在每次请求时读取当前激活 profile；切换后端后取消并清空 React Query 缓存，
   重新拉取全部页面数据；401 明确提示检查 API Key；
-- 管理弹窗支持新增 / 编辑 / 删除 / 测试连接（`GET /api/health` 携带待测 Key）。
+- 管理弹窗支持新增 / 编辑 / 删除 / 测试连接（`GET /api/health` 携带待测 Key，
+  以响应 `authenticated` 判定 Key 是否有效）。
 
 **安全边界**：浏览器中的 Key（环境变量注入或 localStorage）对使用者始终可见，
 其作用是阻止公网任意访问；公网部署必须经 HTTPS 反向代理，避免 Key 明文传输。

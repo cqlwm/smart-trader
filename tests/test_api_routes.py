@@ -112,6 +112,7 @@ def test_health_returns_database_and_status(
     body = cast(dict[str, Any], response.json())
     assert body["status"] == "ok"
     assert body["database"].endswith("smart_trader.db")
+    assert body["authenticated"] is True, "测试客户端携带有效 Key 时应为已认证"
 
 
 def test_overview_endpoint_returns_summary(
