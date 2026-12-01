@@ -287,11 +287,13 @@ docker run --name smart-trader --restart=always \
   -v ./.data:/usr/local/app/.data \
   -e PROJECT_PATH=/usr/local/app \
   -e SMART_TRADER_API_HOST=0.0.0.0 \
-  -p 127.0.0.1:8000:8000 \
+  -p 8000:8000 \
   -d smart-trader:latest
 ```
 
-启动后访问 `http://127.0.0.1:8000`。`.env` 与 `.data` 需挂载进容器以持久化账本与日志；容器内必须把 `PROJECT_PATH` 覆盖为 `/usr/local/app`，否则账本会写进容器内部而不是挂载卷。
+启动后访问 `http://<服务器IP>:8000`（需在云安全组放行该端口）。`.env` 与 `.data` 需挂载进容器以持久化账本与日志；容器内必须把 `PROJECT_PATH` 覆盖为 `/usr/local/app`，否则账本会写进容器内部而不是挂载卷。
+
+> 公网直连为纯 HTTP，`Authorization: Bearer` 会明文传输；仅适合临时使用，长期暴露请改为 HTTPS 反向代理到 `127.0.0.1:8000`。
 
 ## 策略交易实践
 

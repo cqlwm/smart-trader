@@ -187,7 +187,7 @@ run_docker() {
   docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
   docker rm "$CONTAINER_NAME" >/dev/null 2>&1 || true
 
-  log_info "启动容器 ${CONTAINER_NAME}, 端口 127.0.0.1:${port}"
+  log_info "启动容器 ${CONTAINER_NAME}, 端口 0.0.0.0:${port}"
   docker run --name "$CONTAINER_NAME" --restart=always \
     -v /etc/localtime:/etc/localtime:ro \
     -v "${ROOT_DIR}/.env:/usr/local/app/.env:ro" \
@@ -195,7 +195,7 @@ run_docker() {
     -e PROJECT_PATH=/usr/local/app \
     -e SMART_TRADER_API_HOST=0.0.0.0 \
     -e "SMART_TRADER_API_PORT=${port}" \
-    -p "127.0.0.1:${port}:${port}" \
+    -p "${port}:${port}" \
     -d "${IMAGE_NAME}:${IMAGE_TAG}" >/dev/null
 
   log_info "已启动: http://127.0.0.1:${port} (查看日志: docker logs -f ${CONTAINER_NAME})"
