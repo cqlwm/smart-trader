@@ -621,7 +621,9 @@ class BinanceExchange(_MarketDataMixin, Exchange):
             balance = self._retry_on_nonce("查询余额", fetch)
         except Exception as e:
             raise _translate_error(e, "查询余额") from e
-        return float(balance[coin.upper()]["free"])
+        # ccxt 会跳过 updateTime=0 的合约资产, 空钱包因此没有该币种条目; 视为 0 余额
+        entry = balance.get(coin.upper())
+        return 0.0 if entry is None else float(entry["free"])
 
     def positions(self, symbol: Symbol | None = None) -> list[Position]:
         def fetch() -> list[CcxtPosition]:

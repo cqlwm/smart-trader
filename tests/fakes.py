@@ -470,6 +470,7 @@ class FakeCcxtExchange(CcxtExchange):
         self.fetch_time_calls = 0
         self.positions_result: list[CcxtPosition] = []
         self.positions_error: Exception | None = None
+        self.balance_result: dict[str, CcxtCoinBalance] = {"USDT": {"free": 100.0}}
         self.balance_error: Exception | None = None
         self.open_orders_error: Exception | None = None
         self.exchange_info_response: dict[str, Any] = {"symbols": []}
@@ -549,7 +550,7 @@ class FakeCcxtExchange(CcxtExchange):
     def fetch_balance(self) -> dict[str, CcxtCoinBalance]:
         if self.balance_error is not None:
             raise self.balance_error
-        return {"USDT": {"free": 100.0}}
+        return dict(self.balance_result)
 
     def fetch_ohlcv(
         self,

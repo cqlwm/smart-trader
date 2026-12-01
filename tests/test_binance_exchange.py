@@ -619,6 +619,14 @@ class TestAccount:
 
         assert exchange.balance("usdt") == 100.0
 
+    def test_balance_returns_zero_when_coin_absent(self):
+        """回归: 空合约钱包会让 ccxt 省略 USDT 条目(updateTime=0 被跳过),
+        余额查询必须视为 0, 不得抛 KeyError 导致连接测试误判为失败"""
+        exchange, fake = build_exchange()
+        fake.balance_result = {}
+
+        assert exchange.balance("USDT") == 0.0
+
     def test_positions_translates_ccxt_network_error(self):
         """回归: 对账查询的网络错误必须翻译为 SmartTraderError
 
