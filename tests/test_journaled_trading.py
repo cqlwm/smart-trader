@@ -1,7 +1,7 @@
 """JournaledTradingPort（记账下单包装）测试
 
 覆盖: 首单同事务建仓位 / 预写追加 / 结果回写 / 结果未知保留待对账 /
-确定未成交删行且 id 可复用 / 成功即作废 id / 透传行为。
+确定未成交删行且 id 可复用 / 成功即作废 id / 查询与撤单回写终态。
 """
 
 from collections.abc import Iterator
@@ -318,13 +318,73 @@ class TestPassThrough:
         assert trading.queries == ["cid1"]
         assert trading.canceled == ["cid1"]
 
-    def test_query_does_not_touch_journal(self, journal: OrderJournal) -> None:
+    def test_query_settles_latest_order_fact(self, journal: OrderJournal) -> None:
+        """追单器等待成交后才拿到终态: 查询必须回写账本, 否则已成交单停在 open"""
+        journal.upsert_position(make_position_row("POS1"))
         trading = FakeTradingPort()
+        trading.queue_place(open_result())
         placer = build_placer(trading, journal, grid_position_id="POS1")
+        placer.place(build_request())
+        order_id = journal.load_orders_for_positions(["POS1"])[0].order_id
 
-        placer.query("cid1", DEFAULT_SYMBOL)
+        trading.queue_query(
+            OrderResult(
+                custom_id=order_id,
+                symbol=DEFAULT_SYMBOL,
+                side=OrderSide.BUY,
+                status=OrderStatus.CLOSED,
+                quantity=100.0,
+                filled_qty=100.0,
+                avg_price=0.5,
+            )
+        )
+        placer.query(order_id, DEFAULT_SYMBOL)
 
-        assert journal.pending_orders(DEFAULT_STRATEGY_KEY) == []
+        order = journal.load_orders_for_positions(["POS1"])[0]
+        assert order.status is OrderStatus.CLOSED, "查询到成交必须回写为 closed"
+        assert order.filled_qty == pytest.approx(100.0)
+        assert order.avg_price == pytest.approx(0.5)
+
+    def test_cancel_settles_latest_order_fact(self, journal: OrderJournal) -> None:
+        """追单器撤单后账本仍是 open → 重启后幽灵挂单被当作存活单反复查询/撤单"""
+        journal.upsert_position(make_position_row("POS1"))
+        trading = FakeTradingPort()
+        trading.queue_place(open_result())
+        placer = build_placer(trading, journal, grid_position_id="POS1")
+        placer.place(build_request())
+        order_id = journal.load_orders_for_positions(["POS1"])[0].order_id
+
+        placer.cancel(order_id, DEFAULT_SYMBOL)
+
+        order = journal.load_orders_for_positions(["POS1"])[0]
+        assert order.status is OrderStatus.CANCELED, "撤单成功必须回写为 canceled"
+
+    def test_stale_open_query_does_not_reopen_canceled_order(
+        self, journal: OrderJournal
+    ) -> None:
+        """交易所查询可能滞后于撤单: 已确认 canceled 的订单不得被改回 open"""
+        journal.upsert_position(make_position_row("POS1"))
+        trading = FakeTradingPort()
+        trading.queue_place(open_result())
+        placer = build_placer(trading, journal, grid_position_id="POS1")
+        placer.place(build_request())
+        order_id = journal.load_orders_for_positions(["POS1"])[0].order_id
+        placer.cancel(order_id, DEFAULT_SYMBOL)
+
+        trading.queue_query(
+            OrderResult(
+                custom_id=order_id,
+                symbol=DEFAULT_SYMBOL,
+                side=OrderSide.BUY,
+                status=OrderStatus.OPEN,
+                quantity=100.0,
+                filled_qty=0.0,
+            )
+        )
+        placer.query(order_id, DEFAULT_SYMBOL)
+
+        order = journal.load_orders_for_positions(["POS1"])[0]
+        assert order.status is OrderStatus.CANCELED, "终态不得被滞后的 open 覆盖"
 
 
 class TestInvariantViolation:

@@ -456,7 +456,7 @@ storage (queries.py / reader.py)           只读仓储: 只发 SELECT, 不建�
 
 ### 归谁调
 
-- 记账包装 `JournaledTradingPort` 实现 `TradingPort`：`place` 内完成 预写 / 回写；`query` / `cancel` 透传。策略与追单器只依赖端口，不感知日志存在。
+- 记账包装 `JournaledTradingPort` 实现 `TradingPort`：`place` 内完成 预写 / 回写；`query` / `cancel` 透传并把观察到的终态（成交/撤单/过期）回写账本，避免追单器的中间订单在库里停留在 `open`。策略与追单器只依赖端口，不感知日志存在。
 - 策略加载：`strategy_key` → `OrderJournal.load_active_positions`（含关联订单聚合）。
 
 ## 十二、只读 Web 控制台（P0）

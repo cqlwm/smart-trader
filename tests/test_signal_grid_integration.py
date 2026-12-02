@@ -13,13 +13,21 @@ from typing import Any
 
 import pytest
 
-from smart_trader.model import OrderSide, OrderStatus, PositionSide
+from smart_trader.execution.limit_order_chaser import LimitOrderChaser
+from smart_trader.model import (
+    OrderResult,
+    OrderSide,
+    OrderStatus,
+    PlaceOrderBehavior,
+    PositionSide,
+)
 from smart_trader.storage.order_journal import OrderJournal
 from tests.fake_exchange import StatefulFakeExchange
 from tests.integration_harness import (
     DEFAULT_STRATEGY_KEY,
     KlineDriver,
     assert_ledger_matches_exchange,
+    make_config,
     make_strategy,
     read_orders,
     read_pending_orders,
@@ -286,6 +294,57 @@ class TestBehaviorEndToEnd:
             "唯一出场单来自盘中休息单, 收盘路径不应再挂出场单"
         )
         assert_ledger_matches_exchange(ledger, exchange, DEFAULT_STRATEGY_KEY)
+
+    def test_resting_take_profit_stays_resting_under_chaser_behavior(
+        self, ledger: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """休息止盈单不得进入追单器: 追单器 3 秒后撤单改价会让开仓同根K线被平掉
+
+        回归 2026-12-02 实盘事故: place_order_behavior=chaser 时, 盘中挂出的
+        +10% 休息止盈单在 wait_timeout 后被撤掉并按最新价重挂, 仓位十几秒内
+        即被平仓, 表现为同一根 K 线一买一卖且永不加仓。
+        """
+        exchange = StatefulFakeExchange()
+        strategy = make_strategy(
+            exchange,
+            OrderJournal(ledger),
+            fixed_rate_take_profit=True,
+            fixed_take_profit_rate=0.01,
+            take_profit_use_limit_order=True,
+        )
+        driver = KlineDriver(strategy)
+
+        driver.push(0.5)
+        exchange.fill(book_ids_by_side(exchange, LONG_ENTRY)[0], 100.0, avg_price=0.5)
+
+        # 入场后热切到追单模式: 只应影响入场/常规离场, 不得接管休息止盈单
+        strategy.apply_config(
+            make_config(
+                fixed_rate_take_profit=True,
+                fixed_take_profit_rate=0.01,
+                take_profit_use_limit_order=True,
+                place_order_behavior=PlaceOrderBehavior.CHASER,
+            )
+        )
+
+        # 模拟"挂单后等待超时": 修复前追单器会撤单并按最新价重挂 40 轮
+        def unfilled(
+            self: LimitOrderChaser, custom_id: str
+        ) -> OrderResult | None:
+            return None
+
+        monkeypatch.setattr(LimitOrderChaser, "wait_for_fill", unfilled)
+
+        driver.push(0.505, finished=False)
+
+        exit_ids = book_ids_by_side(exchange, LONG_EXIT)
+        assert len(exit_ids) == 1, (
+            f"休息止盈单不得被追单器反复撤换, 实际挂出 {len(exit_ids)} 张"
+        )
+        assert exchange.book[exit_ids[0]].price == pytest.approx(0.505)
+        assert exchange.book[exit_ids[0]].status is OrderStatus.OPEN, (
+            "休息止盈单应保持挂单, 而不是被撤单追价"
+        )
 
     def test_full_grid_lifecycle_over_many_klines(self, ledger: str) -> None:
         """旗舰用例: 开 → 加 → 双仓止盈 → 归档 → 重开, 每步账本 ⇄ 簿一致"""

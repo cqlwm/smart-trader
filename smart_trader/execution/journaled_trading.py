@@ -6,7 +6,8 @@
 - 下单前先写订单行（`status` 为空 = 结果未确认）; 新仓位的首单与仓位行同事务写入;
 - 交易所从未存在的订单（GTX 被拒 -5022 等）: 删除预写行, 同一 `order_id` 复用重试;
 - 结果未知（网络中断/响应异常）: 保持 `status` 为空, 交给对账器;
-- 交易所明确回报（挂上 / 拒绝 / 取消 / 过期）: 用交易所事实回写, 该 `order_id` 作废。
+- 交易所明确回报（挂上 / 拒绝 / 取消 / 过期）: 用交易所事实回写, 该 `order_id` 作废;
+- 查询 / 撤单观察到的终态同样回写（追单器等待或撤单后才拿到执行事实）。
 
 所有下单路径(策略常规单、追单的每次尝试)都必须经过本包装, 否则最终一致性失效。
 """
@@ -39,7 +40,7 @@ _SETTLED_ERROR_CODES = frozenset(
 
 class JournaledTradingPort(TradingPort):
     """
-    TradingPort 装饰器: place 预写/回写, query/cancel 透传
+    TradingPort 装饰器: place 预写/回写, query/cancel 透传并回写执行事实
 
     二选一: `position`（新仓位的首单, 同事务建仓位）或 `grid_position_id`（向已有仓位追加订单）。
     """
@@ -112,10 +113,29 @@ class JournaledTradingPort(TradingPort):
         return result
 
     def query(self, custom_id: str, symbol: Symbol) -> OrderResult | None:
-        return self.trading.query(custom_id, symbol)
+        result = self.trading.query(custom_id, symbol)
+        if result is not None:
+            self._settle_fact(custom_id, result)
+        return result
 
     def cancel(self, custom_id: str, symbol: Symbol) -> OrderResult | None:
-        return self.trading.cancel(custom_id, symbol)
+        result = self.trading.cancel(custom_id, symbol)
+        if result is not None:
+            self._settle_fact(custom_id, result)
+        return result
+
+    def _settle_fact(self, custom_id: str, result: OrderResult) -> None:
+        """把查询/撤单观察到的终态回写账本
+
+        追单器只有在等待成交或撤单复查后才拿到执行事实; 如果只透传, 账本会
+        一直停留在挂单时的 open —— 已撤单/已成交的订单都像存活单一样留在库里。
+        """
+        self.journal.settle_order_fact(
+            custom_id,
+            filled_qty=result.filled_qty,
+            avg_price=result.avg_price,
+            status=result.status,
+        )
 
     def _ensure_row(self, request: OrderRequest) -> None:
         """下单前确保订单行已写入（首单同事务建仓位）"""

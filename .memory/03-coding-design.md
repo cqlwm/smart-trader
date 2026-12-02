@@ -293,6 +293,23 @@ v2 的累积计数不存在此问题，`first_run` 已删除。
   （仍返回 `open`），若撤单已返回 `canceled/closed`，以撤单终态结算，
   同时保留查询得到的最新成交量。
 
+### 12.1 休息止盈单必须绕过追单器（Step 44）
+
+**背景缺陷**：`_on_kline` 挂休息止盈单时复用 `place_order_behavior`（实盘配置为
+`chaser`），追单器在 `wait_timeout` 后撤单并按 `market.latest_price()` 重挂，
+最多 `max_iterations` 轮。+10% 的止盈价因此 3 秒后被替换成贴近市价的卖单，
+仓位在挂单的同一根 1m K 线内被平掉；表现为"每根信号 K 线一买一卖、永不加仓"。
+实盘日志：10:23:06 挂 SELL @1826.56（+10%），10:23:09 撤单后改挂 1660.56，
+10:23:21 成交。
+
+**约束**：休息止盈是"挂上后等价格来"的被动单，必须显式
+`PlaceOrderBehavior.NORMAL`，不得继承全局追单配置。追单只服务"必须尽快成交"
+的入场与常规离场；强制离场已按三.5 使用 NORMAL。
+
+**账本一致性**：追单器每次 `query` / `cancel` 观察到的终态必须由
+`JournaledTradingPort` 回写（`OrderJournal.settle_order_fact`），否则撤单/成交后
+账本仍停在 `open`，重启后幽灵存活单会阻止归档并触发重复撤单。
+
 ### 13. `StopLossPolicy` 固定止损与跟踪止损的语义拆分（Step 22）
 
 **背景缺陷**：`_open_position` 开仓时把 `stop_loss_rate` 一次性算成

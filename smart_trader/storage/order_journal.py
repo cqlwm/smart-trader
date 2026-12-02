@@ -20,13 +20,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import Table, delete, func, insert, select, update
+from sqlalchemy import Table, delete, func, insert, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from smart_trader import log
-from smart_trader.model import OrderSide, PositionCloseReason
+from smart_trader.model import OrderSide, OrderStatus, PositionCloseReason
 from smart_trader.storage import queries, schema
 from smart_trader.storage.engine import create_engine_for_path, require_current_schema
 from smart_trader.storage.records import (
@@ -136,6 +136,40 @@ class OrderJournal:
                     filled_qty=order.filled_qty,
                     avg_price=order.avg_price,
                     status=order.status.value if order.status is not None else None,
+                    updated_at=_now(),
+                )
+            )
+
+    def settle_order_fact(
+        self,
+        order_id: str,
+        *,
+        filled_qty: float,
+        avg_price: float | None,
+        status: OrderStatus,
+    ) -> None:
+        """按 order_id 回写查询/撤单观察到的最新执行事实
+
+        委托价与委托量在预写时已确定, 这里只更新执行结果; 追单器在等待或撤单
+        之后才拿到终态, 只透传会让账本停在挂单时的 open, 留下幽灵存活单。
+
+        open 不得覆盖终态: 交易所查询可能滞后于撤单(仍返回 open), 已确认的
+        canceled/closed 是更强的事实, 必须保留。
+        """
+        stmt = update(schema.orders).where(schema.orders.c.order_id == order_id)
+        if status.is_open():
+            stmt = stmt.where(
+                or_(
+                    schema.orders.c.status.is_(None),
+                    schema.orders.c.status == OrderStatus.OPEN.value,
+                )
+            )
+        with self._engine.begin() as conn:
+            conn.execute(
+                stmt.values(
+                    filled_qty=filled_qty,
+                    avg_price=avg_price,
+                    status=status.value,
                     updated_at=_now(),
                 )
             )

@@ -1056,4 +1056,8 @@ class SignalGridStrategy(SingleTimeframeStrategy, ControllableStrategy):
                 exit_qty,
                 exit_price,
                 first_price=exit_price,
+                # 休息止盈必须挂上后静静等待价格触及: 追单器会在 wait_timeout
+                # 后撤单并按最新价重挂, 把 +rate 止盈单变成贴市价追单,
+                # 导致仓位在挂出的同一根 K 线内就被平掉。
+                behavior=PlaceOrderBehavior.NORMAL,
             )
